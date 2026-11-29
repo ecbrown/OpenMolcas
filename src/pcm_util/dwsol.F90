@@ -18,8 +18,18 @@
 ! of state-specific density matrices. The weight is determined with the electronic energy and
 ! distribution function. This is similar to the well-known DW-MCSCF.
 !
-! At present, only the Boltzmann distribution function can be used.
-! Note also that the electronic gradient and Hessian of the weight function is ignored.
+! The weight of root i is w_i = f(E_a - E_i) / sum_k f(E_a - E_k), with a the target (RF) root and
+! f the distribution function selected with DWTYpe (DWSol_func; its derivative is DWSol_dfunc):
+!   DWTYpe =  1: f(x) = exp(-zeta x^2), the Boltzmann (Gaussian) factor; zeta in 1/hartree^2.
+!   DWTYpe = -1: f(x) = sech^2(x/zeta), DW-MCSCF of Deskevich, Nesbitt and Werner, J. Chem. Phys. 120,
+!                7281 (2004), as written by Glover, J. Chem. Phys. 141, 171102 (2014), Eq. (2);
+!                zeta (beta) in hartree.
+!   DWTYpe =  0: Glover's DWS weights, Eq. (3) of the same paper, with the target root as the highest
+!                of the equally weighted roots (L): f = 1 for the target and the roots below it, a cubic
+!                spline 1 - 3u^2 + 2u^3, u = (E_i - E_a)/zeta, for the roots above it, and 0 beyond
+!                zeta (alpha, in hartree).
+! The weight derivatives with respect to the energies (DWSol_Der) are included for all three types.
+! Note also that the electronic Hessian of the weight function is ignored.
 !
 ! (hidden) options in &GATEWAY RF-Input
 !
@@ -29,14 +39,12 @@
 !   Generate fixed weight reaction fields; it is not a dynamically weighted, of course.
 !   This is the only option written in the manual among the three.
 ! DWTYpe
-!   Specifies the distribution function (see DWSol_func). Only DWTYPE = 1 is working.
-!   I think we just need to update DWSol_func and DWSol_Der (zeroth- and first-order derivatives
-!   wrt the energy)
+!   Specifies the distribution function (see DWSol_func): -1, 0 or 1 (the default).
 
 module DWSol
 
 use stdalloc, only: mma_allocate, mma_deallocate
-use Constants, only: Zero, One, Two, Three, Four, Half
+use Constants, only: Zero, One, Two, Three, Four, Six, Half
 use Definitions, only: wp, iwp, u6
 
 implicit none
@@ -393,9 +401,10 @@ end subroutine DWSol_wgt
 function DWSol_func(xx,DWlocal)
 
   real(kind=wp) :: DWSol_func
+  !! xx = E(target) - E(i)
   real(kind=wp), intent(in) :: xx
   type(type_DW), intent(in) :: DWlocal
-  real(kind=wp) :: tt
+  real(kind=wp) :: tt, uu
 
   DWSol_func = Zero
   select case (DWlocal%DWType)
@@ -406,13 +415,20 @@ function DWSol_func(xx,DWlocal)
       tt = exp(-Two*abs(xx/DWlocal%DWZeta))
       DWSol_func = Four*tt/(One+tt)**2
     case (0)
-      !! new (?) DW-CASSCF: J. Chem. Phys. 141, 171102 (2014)
-      if (xx <= Zero) then
-        DWSol_func = One/nRoots
-      else if (xx <= DWlocal%DWZeta) then
-        DWSol_func = One-Three*(xx/DWlocal%DWZeta)**2+Two*(xx/DWlocal%DWZeta)**3
+      !! DWS-CASSCF: J. Chem. Phys. 141, 171102 (2014), Eq. (3), with the target root as the
+      !! highest of the equally weighted roots: 1 for the target and the roots below it, the cubic
+      !! spline taper for the roots above it (continuous, with zero slope, at both ends), 0 beyond
+      !! DWZeta. It tapered the roots below the target instead, and gave 1/nRoots to the target and
+      !! the roots above it, which made the weight jump at the target.
+      if (xx >= Zero) then
+        DWSol_func = One
       else
-        DWSol_func = Zero
+        uu = -xx/DWlocal%DWZeta
+        if (uu < One) then
+          DWSol_func = One-Three*uu**2+Two*uu**3
+        else
+          DWSol_func = Zero
+        end if
       end if
     case (1)
       !! Boltzmann factor (XDW-CASPT2 with DWType = 1)
@@ -425,6 +441,37 @@ function DWSol_func(xx,DWlocal)
   return
 
 end function DWSol_func
+
+!-----------------------------------------------------------------------
+
+! derivative d DWSol_func(xx) / d xx (analytic)
+function DWSol_dfunc(xx,DWlocal)
+
+  real(kind=wp) :: DWSol_dfunc
+  real(kind=wp), intent(in) :: xx
+  type(type_DW), intent(in) :: DWlocal
+  real(kind=wp) :: tt, uu
+
+  DWSol_dfunc = Zero
+  select case (DWlocal%DWType)
+    case (-1)
+      !! -(2/zeta) sech^2(y) tanh(y), y = xx/zeta, with sech^2 = 4t/(1+t)^2 and
+      !! |tanh| = (1-t)/(1+t), t = exp(-2|y|)
+      tt = exp(-Two*abs(xx/DWlocal%DWZeta))
+      DWSol_dfunc = -Two/DWlocal%DWZeta*Four*tt/(One+tt)**2*sign((One-tt)/(One+tt),xx)
+    case (0)
+      if (xx < Zero) then
+        uu = -xx/DWlocal%DWZeta
+        if (uu < One) DWSol_dfunc = Six*uu*(One-uu)/DWlocal%DWZeta
+      end if
+    case (1)
+      DWSol_dfunc = -Two*DWlocal%DWZeta*xx*exp(-DWlocal%DWZeta*xx**2)
+    case default
+      write(u6,*) 'Unrecognized DWType in DWSol...'
+      call abend()
+  end select
+
+end function DWSol_dfunc
 
 !-----------------------------------------------------------------------
 
@@ -481,9 +528,9 @@ subroutine DWSol_der(mode,DEROMG,DERHII,ENER,weight)
   real(kind=wp), intent(inout) :: DERHII(:)
   real(kind=wp), intent(in), optional :: weight(1:nRoots)
   integer(kind=iwp) :: i, j, k
-  real(kind=wp) :: Ealpha, Ebeta, Egamma, Scal
+  real(kind=wp) :: Ealpha, Ebeta, Egamma, Scal, Wtot
   type(type_DW), pointer :: DWlocal
-  real(kind=wp), allocatable :: W_local(:)
+  real(kind=wp), allocatable :: W_local(:), dF_local(:)
 
   select case (mode)
     case (1)
@@ -527,6 +574,28 @@ subroutine DWSol_der(mode,DEROMG,DERHII,ENER,weight)
         DERHII(k) = DERHII(k)+Scal
       end do
     end do
+  else
+    !! The same two terms for any distribution function f (DWTYpe = -1 and 0; they were missing):
+    !! with x_j = E_a - E_j, w_j = f(x_j)/W and W = sum_k f(x_k),
+    !! d w_j / d x_k = (f'(x_j) delta_jk - w_j f'(x_k))/W; for DWTYpe = 1, f'(x)/W = -2 zeta x w.
+    call mma_allocate(dF_local,nRoots,Label='dF_local')
+    Wtot = Zero
+    do k=1,nRoots
+      Wtot = Wtot+DWSol_func(Ealpha-ENER(k),DWlocal)
+      dF_local(k) = DWSol_dfunc(Ealpha-ENER(k),DWlocal)
+    end do
+    do j=1,nRoots
+      Scal = dF_local(j)/Wtot*DEROMG(j)
+      DERHII(i) = DERHII(i)-Scal
+      DERHII(j) = DERHII(j)+Scal
+
+      do k=1,nRoots
+        Scal = -W_local(j)*dF_local(k)/Wtot*DEROMG(j)
+        DERHII(i) = DERHII(i)-Scal
+        DERHII(k) = DERHII(k)+Scal
+      end do
+    end do
+    call mma_deallocate(dF_local)
   end if
 
   call mma_deallocate(W_local)

@@ -485,6 +485,22 @@ The complete list of |molcas|-related environment variables:
               </HELP>
               </KEYWORD>
 
+:variable:`MOLCAS_KRGAS_HESSCHECK`
+  If set (to any value), the KR-SA-GASSCF option of :program:`RASSCF`
+  (:kword:`KRGAsscf`) compares its exact Hessian at the final point with
+  central finite differences of the analytic gradient and prints the largest
+  difference (test-suite label ``KRGAS_HESS_FDERR``). This is a test only; the
+  optimization never uses finite differences. Local addition to this working
+  tree.
+
+  .. xmldoc:: <KEYWORD MODULE="ENVIRONMENT" NAME="MOLCAS_KRGAS_HESSCHECK" APPEAR="KR-SA-GASSCF Hessian test" KIND="STRING" LEVEL="ADVANCED">
+              %%Keyword: MOLCAS_KRGAS_HESSCHECK <advanced>
+              <HELP>
+              If set, KR-SA-GASSCF (RASSCF, KRGAsscf) compares its exact Hessian with
+              finite differences of the gradient at the final point (a test only).
+              </HELP>
+              </KEYWORD>
+
 :variable:`MOLCAS_LICENSE`
   An environment which specifies the directory with |molcas| license file :file:`license.dat`.
   The default value of this variable is directory :file:`.Molcas/` in user home directory.

@@ -60,10 +60,15 @@ the local installation (build, scratch and output directories). Since a
 KR-SA-GASSCF calculation that does not converge returns the code 96
 (``_RC_NOT_CONVERGED_``, see :numref:`UG:sec:rasscf_krgasscf`),
 :file:`run_krgasscf_benchmarks.py`, which runs :program:`pymolcas` with
-``check=True``, stops at the first such calculation. With the settings of the
-script this is the first HCl calculation (:math:`N_{\mathrm{GAS}} = 3`): the
-:math:`N_{\mathrm{GAS}} = 3` calculations and the :math:`N_{\mathrm{GAS}} = 4`
-core-hole calculations, including their finite-field partners, end with
-largest orbital gradient components of about :math:`10^{-5}` to
-:math:`10^{-4}`, while all the other calculations of the script (LiH,
-H\ :sub:`2`\ CO, OH and the HCl XAS calculation) converge.
+``check=True``, stops at the first such calculation. With the optimizer
+described there (L-BFGS, then trust-region Newton with the exact Hessian), all
+44 KR-SA-GASSCF calculations of the script converge. With the earlier
+Newton-Raphson polish (eight steps with a finite-difference Hessian), the
+:math:`N_{\mathrm{GAS}} = 3` HCl calculations and the
+:math:`N_{\mathrm{GAS}} = 4` core-hole calculations, including their
+finite-field partners, did not: they ended with largest orbital gradient
+components of about :math:`10^{-5}` to :math:`10^{-4}`, and the script stopped
+at the first of them. The core-hole calculations need 40 to 60 trust-region
+Newton iterations, because the averaged energy is very flat along some
+rotations (Hessian eigenvalues of :math:`10^{-8}` hartree or less in magnitude
+at the solution).

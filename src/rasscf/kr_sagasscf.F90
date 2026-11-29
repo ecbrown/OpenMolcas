@@ -1845,8 +1845,9 @@ subroutine semicanonicalize_subspaces_kr(nsp, is_ku, nSub, sub_start_sp, sub_len
 end subroutine semicanonicalize_subspaces_kr
 
 ! ======================================================================
-! Build Coupled-Perturbed SA-GASSCF Jacobian/Hessian M_cp(1:nRot, 1:nRot)
-! M_cp(mu, nu) = d g_sa(mu) / d x(nu) including full CI + orbital coupling
+! Finite-difference Jacobian of the analytic gradient (central differences,
+! symmetrized), M_cp(mu, nu) = d g_sa(mu) / d x(nu). Used only as a test
+! check of the exact Hessian (MOLCAS_KRGAS_HESSCHECK), not by the optimizer.
 ! ======================================================================
 
 subroutine build_cp_hessian_kr(mk, nsp, ncore_sp, nact_sp, act_off, ndet, dets, nact_el, &
@@ -1908,92 +1909,6 @@ subroutine build_cp_hessian_kr(mk, nsp, ncore_sp, nact_sp, act_off, ndet, dets, 
   call mma_deallocate(U_disp)
 end subroutine build_cp_hessian_kr
 
-! ======================================================================
-! Build only H_ci(U) for directional derivative H'_ci[kappa^(I)] in Z-vector
-! ======================================================================
-
-subroutine build_hci_at_U_kr(mk, nsp, ncore_sp, nact_sp, act_off, ndet, dets, nact_el, &
-                             PotNuc_in, h2c_ref, eri_mo, U_sp, H_ci_out)
-  integer(kind=iwp), intent(in) :: mk, nsp, ncore_sp, nact_sp, act_off, ndet, dets(ndet), nact_el
-  real(kind=wp), intent(in) :: PotNuc_in, eri_mo(mk, mk, mk, mk)
-  complex(kind=wp), intent(in) :: h2c_ref(nsp, nsp), U_sp(nsp, nsp)
-  complex(kind=wp), intent(out) :: H_ci_out(ndet, ndet)
-
-  complex(kind=wp), allocatable :: D_core_ref(:,:,:,:), F_core_ref(:,:), h_sp(:,:), F_core_sp(:,:)
-  complex(kind=wp), allocatable :: eri_dummy(:,:,:,:), eri_act(:,:,:,:)
-  integer(kind=iwp) :: p, q, r, s, sig, tau, I_sp
-  complex(kind=wp) :: csum, e_core_c
-
-  call mma_allocate(D_core_ref, mk, mk, 2, 2, Label='kr_zDc')
-  call mma_allocate(F_core_ref, nsp, nsp, Label='kr_zFc')
-  call mma_allocate(h_sp, nsp, nsp, Label='kr_zh')
-  call mma_allocate(F_core_sp, nsp, nsp, Label='kr_zFs')
-
-  D_core_ref(:,:,:,:) = CZ
-  do I_sp=1,ncore_sp
-    do q=1,mk
-      do p=1,mk
-        do tau=1,2
-          do sig=1,2
-            D_core_ref(p, q, sig, tau) = D_core_ref(p, q, sig, tau) &
-              + U_sp(2*(p-1)+sig, I_sp) * conjg(U_sp(2*(q-1)+tau, I_sp))
-          end do
-        end do
-      end do
-    end do
-  end do
-
-  F_core_ref(:,:) = h2c_ref(:,:)
-  if (ncore_sp > 0) then
-    do q=1,mk
-      do p=1,mk
-        csum = CZ
-        do s=1,mk
-          do r=1,mk
-            csum = csum + eri_mo(p, q, r, s) * (D_core_ref(s, r, 1, 1) + D_core_ref(s, r, 2, 2))
-          end do
-        end do
-        F_core_ref(2*p-1, 2*q-1) = F_core_ref(2*p-1, 2*q-1) + csum
-        F_core_ref(2*p,   2*q  ) = F_core_ref(2*p,   2*q  ) + csum
-        do tau=1,2
-          do sig=1,2
-            csum = CZ
-            do s=1,mk
-              do r=1,mk
-                csum = csum + eri_mo(p, r, s, q) * D_core_ref(r, s, sig, tau)
-              end do
-            end do
-            F_core_ref(2*(p-1)+sig, 2*(q-1)+tau) = F_core_ref(2*(p-1)+sig, 2*(q-1)+tau) - csum
-          end do
-        end do
-      end do
-    end do
-  end if
-
-  h_sp(:,:) = matmul(conjg(transpose(U_sp)), matmul(h2c_ref, U_sp))
-  F_core_sp(:,:) = matmul(conjg(transpose(U_sp)), matmul(F_core_ref, U_sp))
-  F_core_sp(:,:) = Half * (F_core_sp(:,:) + conjg(transpose(F_core_sp(:,:))))
-
-  e_core_c = cmplx(PotNuc_in, Zero, kind=wp)
-  do I_sp=1,ncore_sp
-    e_core_c = e_core_c + Half * (h_sp(I_sp, I_sp) + F_core_sp(I_sp, I_sp))
-  end do
-
-  call mma_allocate(eri_dummy, 1, 1, 1, 1, Label='kr_zdm')
-  call mma_allocate(eri_act, nact_sp, nact_sp, nact_sp, nact_sp, Label='kr_zea')
-  call compute_eri_tXvw_blas_kr(mk, nsp, nact_sp, act_off, .false., eri_mo, U_sp, eri_dummy, eri_act)
-
-  call build_gas_hci_kr(ndet, dets, nact_sp, nact_el, real(e_core_c, kind=wp), &
-                        F_core_sp(act_off+1:act_off+nact_sp, act_off+1:act_off+nact_sp), &
-                        eri_act, H_ci_out)
-
-  call mma_deallocate(eri_act)
-  call mma_deallocate(eri_dummy)
-  call mma_deallocate(F_core_sp)
-  call mma_deallocate(h_sp)
-  call mma_deallocate(F_core_ref)
-  call mma_deallocate(D_core_ref)
-end subroutine build_hci_at_U_kr
 
 ! ======================================================================
 ! Native Spinor PGA-WFX-2.0 Stream Writer
@@ -2446,7 +2361,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   integer(kind=iwp) :: istatus, i, j, k, l, p, q, r, s, isym, igas, ioff1, ioff2, iRc, iOpt, iCmpOne, iSyLbl
   integer(kind=iwp) :: mCentr, nNuc, nPrim_rad, max_cart_prim, nPrim_wfx, cid, ibas, ltag, mtag, lang, mpl, lyz
   integer(kind=iwp) :: lx, ly, lz, tcode, key_match, kp, a, b, iter_orb, hist_len, hist_idx, m_used, idx_h, ls_step
-  integer(kind=iwp) :: nr_iter, rank_cp, no_cnt, nElec_tot, nAlpha_wfx, nBeta_wfx, mult_wfx, nEF, lu_wfx, lu_ext
+  integer(kind=iwp) :: rank_cp, no_cnt, nElec_tot, nAlpha_wfx, nBeta_wfx, mult_wfx, nEF, lu_wfx, lu_ext
 #ifdef _HDF5_
   integer(kind=iwp) :: h5id, dset_id
 #endif
@@ -2455,6 +2370,18 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   ! Orbital optimization: iterations done, convergence; CIROot seen (WEIGhts must follow it)
   integer(kind=iwp) :: n_lbfgs, n_nr
   logical(kind=iwp) :: orb_conv, seen_ciro
+  ! Second-order phase (trust-region Newton with the exact Hessian), state following, stability
+  integer(kind=iwp), parameter :: MAX_TR = 100
+  integer(kind=iwp) :: n_rej, n_flip, i_round, n_neg, n_red, n_used_tr
+  logical(kind=iwp) :: do_opt, need_hess, hess_cur, eval_cur, flip, red_sp(0:MAX_GAS+2, 0:MAX_GAS+2)
+  real(kind=wp) :: tr_rad, pred, rho_tr, lam_tr, e_noise, chk_err, deg_cpl, hmin_final, e_plus, e_minus, hmin_r
+  real(kind=wp) :: dum_r(1,1)
+  complex(kind=wp) :: dum_c(1,1,1)
+  logical(kind=iwp) :: newton_try, prof_even
+  integer(kind=iwp) :: red_cnt(0:MAX_GAS+2, 0:MAX_GAS+2)
+  integer(kind=iwp), allocatable :: occ_gas(:,:)
+  real(kind=wp), allocatable :: hev(:), Vh(:,:), s_tr(:), g_mod(:)
+  complex(kind=wp), allocatable :: ci_sel(:,:)
   character(len=180) :: Line, so_line, title_str
   character(len=512) :: env_val, ext_wfx_path
   character(len=32) :: so_mode, rel_ham_str
@@ -2486,7 +2413,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
 
   complex(kind=wp), allocatable :: h2c_ref(:,:), dip_ref(:,:,:), L_ref(:,:,:), S_spin_ref(:,:,:), Jz_ref(:,:)
   complex(kind=wp), allocatable :: U_sp(:,:), U_trial(:,:), kappa_mat(:,:), expK(:,:)
-  complex(kind=wp), allocatable :: ci_vecs(:,:), ci_trial(:,:), H_ci(:,:), H_ci_p(:,:), H_ci_m(:,:), dH_ci(:,:)
+  complex(kind=wp), allocatable :: ci_vecs(:,:), ci_trial(:,:), H_ci(:,:), dH_ci(:,:)
   complex(kind=wp), allocatable :: F_core_sp(:,:), F_tot_sp(:,:), W_sa(:,:), W_root(:,:)
   complex(kind=wp), allocatable :: eri_tXvw(:,:,:,:)
   complex(kind=wp), allocatable :: gamma_act_r(:,:,:), Gamma2_r(:,:,:,:), gamma_sa_full(:,:), D_sp_ci(:,:,:), D_sp_rlx(:,:,:)
@@ -2497,7 +2424,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   integer(kind=iwp), external :: IsFreeUnit
 #include "warnings.h"
 
-  if (.false.) write(u6,*) DSCF, DoCholesky
+  if (.false.) write(u6,*) DSCF
   iReturn = _RC_ALL_IS_WELL_
 
   nSym_l = NSYM
@@ -2742,6 +2669,34 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   call get_environment_variable('MOLCAS_WFX_FILE', ext_wfx_path)
   if (len_trim(ext_wfx_path) > 0) do_wfx = .true.
 
+  ! The orbitals of every irreducible representation must fit its basis functions. Without this check
+  ! an irrep with too many orbitals (for instance an input that lists the irreps in another order than
+  ! SEWARD, or one that puts an orbital in an irrep without basis functions) gave zero orbitals in the
+  ! active space and wrote the orbitals of the next irreps past the end of the orbital matrix: the
+  ! energies were then wrong without any message.
+  do isym=1,nSym_l
+    if (do_gass) then
+      j = sum(ngssh_s(1:ngas, isym))
+      l = minval(ngssh_s(1:ngas, isym))
+    else
+      j = nRs1_s(isym) + nRs2_s(isym) + nRs3_s(isym)
+      l = min(nRs1_s(isym), nRs2_s(isym), nRs3_s(isym))
+    end if
+    if (min(nFro_s(isym), nIsh_s(isym), nDel_s(isym), l) < 0) then
+      write(so_line, '(A,I0)') 'a negative number of orbitals was given for irrep ', isym
+      call kr_input_error('FROZen/INACtive/DELEted/RAS/GASScf', so_line)
+    end if
+    k = nFro_s(isym) + nIsh_s(isym) + j + nDel_s(isym)
+    if (k > nBas_l(isym)) then
+      write(u6,'(1X,A,8(1X,I0))') 'Basis functions per irrep (in the order of the symmetry species printed by SEWARD):', &
+        nBas_l(1:nSym_l)
+      write(so_line, '(A,I0,A,I0,A,I0,A)') 'irrep ', isym, ' has ', nBas_l(isym), &
+        ' basis functions, but its frozen, inactive, active and deleted orbitals add up to ', k, &
+        ' (check the order of the irreps)'
+      call kr_input_error('INACtive/RAS/GASScf', so_line)
+    end if
+  end do
+
   ! Build GAS subspace specification (subsuming CAS [N_GAS=1] and RAS [N_GAS=3])
   nfro_p = sum(nFro_s(1:nSym_l))
   nish_p = sum(nIsh_s(1:nSym_l))
@@ -2854,6 +2809,40 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
     det_bits(j + 1) = p
   end do
 
+  ! Redundant rotations. Rotations between two orbital spaces leave the averaged energy unchanged when
+  ! the CI space is closed under the excitations between them: two GAS spaces whose cumulative
+  ! constraints make the boundary between them irrelevant (an electron can always move between them),
+  ! a GAS space that is always full (against the inactive orbitals) or always empty (against the
+  ! secondary ones). Their gradient and Hessian vanish identically; they are not optimized. Space ids:
+  ! 0 frozen, 1 inactive, 1+g GAS g, 2+ngas secondary.
+  ! With KRCVs (excluded non-redundant rotations) they are kept: there they still change which spinors
+  ! the excluded rotations would connect, and leaving them out would change the constrained problem.
+  red_sp(:,:) = .false.
+  red_cnt(:,:) = 0
+  if (igas_cvs == 0) then
+    call mma_allocate(occ_gas, ngas, nDet, Label='kr_ocg')
+    do i=1,nDet
+      do igas=1,ngas
+        k = 0
+        j = 0
+        if (igas > 1) j = gas_end_sp(igas-1)
+        do p=j+1,gas_end_sp(igas)
+          if (btest(det_bits(i), p - 1)) k = k + 1
+        end do
+        occ_gas(igas, i) = k
+      end do
+    end do
+    do a=1,ngas
+      do b=a+1,ngas
+        red_sp(1+a, 1+b) = kr_occ_move_closed(ngas, gas_pairs(1:ngas), cum_min(1:ngas), cum_max(1:ngas), nDet, occ_gas, a, b) &
+                     .and. kr_occ_move_closed(ngas, gas_pairs(1:ngas), cum_min(1:ngas), cum_max(1:ngas), nDet, occ_gas, b, a)
+      end do
+      red_sp(1, 1+a) = all(occ_gas(a, 1:nDet) == 2*gas_pairs(a))
+      red_sp(1+a, 2+ngas) = all(occ_gas(a, 1:nDet) == 0)
+    end do
+    call mma_deallocate(occ_gas)
+  end if
+
   ! Assign Kramers pair subspace IDs and non-redundant rotation pairs
   call mma_allocate(space_id_p, mk, Label='kr_spid')
   call mma_allocate(space_lbl, nsp, Label='kr_splb')
@@ -2913,12 +2902,18 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   end if
 
   nPairs = 0
+  n_red = 0
   do p=1,mk
     if (space_id_p(p) < 1) cycle
     do q=p+1,mk
       if (space_id_p(p) < space_id_p(q)) then
         if ((igas_cvs > 0) .and. (space_id_p(p) >= 2) .and. (space_id_p(p) <= 1 + igas_cvs) .and. &
             (space_id_p(q) > 1 + igas_cvs) .and. (space_id_p(q) <= 1 + ngas)) cycle
+        if (red_sp(space_id_p(p), space_id_p(q))) then
+          n_red = n_red + 1
+          red_cnt(space_id_p(p), space_id_p(q)) = red_cnt(space_id_p(p), space_id_p(q)) + 1
+          cycle
+        end if
         nPairs = nPairs + 1
       end if
     end do
@@ -2931,6 +2926,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
       if (space_id_p(p) < space_id_p(q)) then
         if ((igas_cvs > 0) .and. (space_id_p(p) >= 2) .and. (space_id_p(p) <= 1 + igas_cvs) .and. &
             (space_id_p(q) > 1 + igas_cvs) .and. (space_id_p(q) <= 1 + ngas)) cycle
+        if (red_sp(space_id_p(p), space_id_p(q))) cycle
         k = k + 1
         pair_pq(1, k) = p
         pair_pq(2, k) = q
@@ -3339,6 +3335,11 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
           C_so(ioff1+1:ioff1+nb_s, col_out) = cmo_raw(ioff2+(idx_in-1)*nb_s+1 : ioff2+idx_in*nb_s)
         end do
       end do
+      ! Every orbital is assigned exactly once (the counts per irrep were checked against the basis)
+      if (col_out /= mk) then
+        write(u6,'(1X,A,I0,A,I0)') 'KR-SA-GASSCF: internal error, starting orbitals assigned: ', col_out, ' of ', mk
+        call Abend()
+      end if
     end block col_fill
   else
     ! Löwdin S^{-1/2} core guess
@@ -3384,7 +3385,15 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
       f1 = dot_product(C_so(:, q), matmul(S_so, C_so(:, p)))
       C_so(:, p) = C_so(:, p) - f1 * C_so(:, q)
     end do
-    f1 = sqrt(max(dot_product(C_so(:, p), matmul(S_so, C_so(:, p))), 1.0e-30_wp))
+    f1 = dot_product(C_so(:, p), matmul(S_so, C_so(:, p)))
+    ! A zero or linearly dependent starting orbital is an error (it was normalized to a zero vector)
+    if (.not. (f1 > 1.0e-10_wp)) then
+      write(u6,'(1X,A,I0,A,ES11.3)') 'KR-SA-GASSCF: starting orbital ', p, &
+        ' is zero or linearly dependent on the previous ones; squared norm after orthogonalization =', f1
+      call WarningMessage(2,'KR-SA-GASSCF: linearly dependent starting orbitals.')
+      call Abend()
+    end if
+    f1 = sqrt(f1)
     C_so(:, p) = C_so(:, p) / f1
   end do
 
@@ -3577,7 +3586,32 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   ! Load 2e AO ERIs from ORDINT and transform to orthonormal real MO basis eri_mo(1..mk)
   call mma_allocate(eri_so, nbast, nbast, nbast, nbast, Label='kr_eso')
   call mma_allocate(eri_mo, mk, mk, mk, mk, Label='kr_emo')
+  ! With Cholesky or RI (DoCholesky), RdOrd generates the integrals from the Cholesky/RI vectors in
+  ! full storage. Those are made here, as MOTRA does (Cho_X_ReoVec); without them RdOrd returned zero
+  ! integrals, and the energies were wrong without any message.
+  if (DoCholesky) then
+    write(u6,'(1X,A)') 'KR-SA-GASSCF: the two-electron integrals are generated from the Cholesky/RI vectors;'
+    write(u6,'(1X,A)') 'their accuracy is that of the decomposition (threshold of SEWARD).'
+    call Cho_X_init(iRc, Zero)
+    if (iRc == 0) call Cho_X_ReoVec(iRc)
+    if (iRc == 0) call Cho_X_final(iRc)
+    if (iRc /= 0) then
+      write(u6,'(1X,A,I0)') 'KR-SA-GASSCF: the Cholesky/RI vectors could not be prepared, return code ', iRc
+      call Abend()
+    end if
+  end if
   call load_ao_eri_kr(nSym_l, nBas_l, nbast, eri_so)
+  ! Every basis function has a positive Coulomb self-repulsion (pp|pp): a value that is not positive
+  ! means that the integrals were not read (a check against zero integrals)
+  do i=1,nbast
+    if (.not. (eri_so(i, i, i, i) > Zero)) then
+      write(u6,'(1X,A,I0,A,ES12.4)') 'KR-SA-GASSCF: two-electron integral (pp|pp) of basis function ', i, ' is ', &
+        eri_so(i, i, i, i)
+      write(u6,'(1X,A)') 'The two-electron integrals were not read correctly.'
+      call WarningMessage(2,'KR-SA-GASSCF: invalid two-electron integrals.')
+      call Abend()
+    end if
+  end do
   call transform_eri_real_kr(nbast, mk, C_so, eri_so, eri_mo)
   call mma_deallocate(eri_so)
 
@@ -3654,22 +3688,30 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
       2*gas_pairs(igas), ' spinors), cumulative occ [', cum_min(igas), ', ', cum_max(igas), ']'
   end do
   write(u6,'(1X,A,I0,A,3ES12.4)') ' Non-redundant orbital parameters = ', nRot, ' | B-field (au) =', bfield(1:3)
+  if (n_red > 0) then
+    do a=1,2+ngas
+      do b=a+1,2+ngas
+        if (red_cnt(a, b) > 0) write(u6,'(3X,A,A,A,A,A)') 'Rotations between ', trim(kr_space_name(a, ngas)), ' and ', &
+          trim(kr_space_name(b, ngas)), ' are redundant (the CI space is closed under them) and are not optimized'
+      end do
+    end do
+  end if
   write(u6,'(1X,A,I0,A,ES11.3,A,ES11.3)') ' Unfolded Cartesian primitives = ', nPrim_wfx, &
     ' | max|<phi_p|phi_q>-d_pq| = ', err_ovlp, ' | |T+V-h1|_NR = ', err_oneham
-  ! The orbitals expanded in the primitives (used for L, the BP1E operator and the
-  ! WFX file) must be orthonormal. This check was printed but not acted upon; with
-  ! point-group symmetry it fails (error 1) and the energies are wrong as well.
-  ! (|T+V-h1| is not checked: h1 includes the DKH/X2C terms.)
-  if (.not. (err_ovlp <= 1.0e-6_wp)) then
-    write(u6,'(1X,A,ES11.3)') 'KR-SA-GASSCF: the orbitals expanded in the primitive basis are not orthonormal, max error =', &
-      err_ovlp
-    write(u6,'(1X,A)') 'The expansion in primitives is inconsistent. This happens with point-group symmetry: use Group = NoSym.'
-    call WarningMessage(2,'KR-SA-GASSCF: inconsistent expansion of the orbitals in primitives.')
+  ! The orbitals must be orthonormal in the basis of the integrals (S_mo) and when expanded in the
+  ! Cartesian primitives (used for L, the BP1E operator and the WFX file); both hold to ~1e-15 with
+  ! and without point-group symmetry. (|T+V-h1| is not checked: h1 includes the DKH/X2C terms.)
+  if (.not. ((err_ovlp <= 1.0e-6_wp) .and. (err_mo_ov <= 1.0e-6_wp))) then
+    write(u6,'(1X,A,2ES11.3)') 'KR-SA-GASSCF: the orbitals are not orthonormal; max error in the basis and in primitives =', &
+      err_mo_ov, err_ovlp
+    write(u6,'(1X,A)') 'The starting orbitals or their expansion in primitives are inconsistent (internal error).'
+    call WarningMessage(2,'KR-SA-GASSCF: the orbitals are not orthonormal.')
     call Abend()
   end if
 
   ! ====================================================================
-  ! Variational Macro-Iteration Orbital Optimization (L-BFGS + Exact NR)
+  ! Orbital optimization: L-BFGS, then trust-region Newton with the exact
+  ! Hessian (below)
   ! ====================================================================
   call mma_allocate(U_sp, nsp, nsp, Label='kr_Usp')
   call mma_allocate(U_trial, nsp, nsp, Label='kr_Utr')
@@ -3706,7 +3748,24 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
 
   write(u6,'(1X,A,F18.10,A,ES11.3)') ' Iter   0 (Initial CASCI/GASCI): E_SA = ', E_sa, ' Ha | max|g_orb| = ', gmax_orb
 
-  if ((.not. do_ci_only) .and. (nRot > 0) .and. (maxIterOrb > 0) .and. (gmax_orb > thrGrad)) then
+  ! Orbital optimization: L-BFGS (below), then trust-region Newton with the exact Hessian
+  do_opt = (.not. do_ci_only) .and. (nRot > 0) .and. (maxIterOrb > 0)
+  need_hess = (.not. do_ci_only) .and. (nRot > 0)
+  n_flip = 0
+  n_neg = 0
+  hmin_final = Zero
+  e_plus = Zero
+  e_minus = Zero
+  prof_even = .false.
+  call mma_allocate(ci_sel, nDet, nRoots, Label='kr_csel')
+  if (need_hess) then
+    call mma_allocate(M_cp, nRot, nRot, Label='kr_Mcp')
+    call mma_allocate(hev, nRot, Label='kr_hev')
+    call mma_allocate(Vh, nRot, nRot, Label='kr_Vh')
+    call mma_allocate(s_tr, nRot, Label='kr_str')
+    call mma_allocate(g_mod, nRot, Label='kr_gmd')
+  end if
+  if (do_opt .and. (gnorm_orb > thrGrad)) then
     call mma_allocate(d_dir, nRot, Label='kr_dd')
     call mma_allocate(q_lbfgs, nRot, Label='kr_qlb')
     call mma_allocate(alpha_lbfgs, LBFGS_M, Label='kr_alb')
@@ -3806,12 +3865,22 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
                                      E_trial, root_ene_trial, ci_trial, H_ci, F_core_sp, F_tot_sp, W_sa)
       end if
 
+      ! The averaged roots are taken by their position (CIROot), as in RASSCF, unless the roots at these
+      ! positions would split a group of degenerate roots into averaged and not averaged ones (when an
+      ! averaged multiplet crosses another root): the averaged states are then followed (largest
+      ! overlaps), so that the multiplet stays averaged as a whole. In the second-order phase the
+      ! averaged states are always followed.
+      if (kr_split_degenerate(nDet, nRoots, iRoot_idx(1:nRoots), root_ene_trial)) then
+        call kr_follow_at_trial_kr()
+        if (flip) hist_len = 0
+      end if
       U_sp(:,:) = U_trial(:,:)
       E_sa = E_trial
       root_ene(:) = root_ene_trial(:)
       ci_vecs(:,:) = ci_trial(:,:)
       call pack_grad_vec_kr(nsp, is_ku, nPairs, pair_pq, nRot, W_sa, g_sa)
       gmax_orb = maxval(abs(g_sa(1:nRot)))
+      gnorm_orb = sqrt(sum(g_sa(1:nRot)**2))
       dE_orb = E_sa - E_prev
 
       ! Store L-BFGS secant pair
@@ -3841,70 +3910,179 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
     call mma_deallocate(alpha_lbfgs)
     call mma_deallocate(q_lbfgs)
     call mma_deallocate(d_dir)
-
-    ! Exact Coupled-Perturbed Newton-Raphson Polishing (quadratic convergence to < 1e-10)
-    call mma_allocate(M_cp, nRot, nRot, Label='kr_Mnr')
-    call mma_allocate(dx_nr, nRot, 1, Label='kr_dxn')
-    do nr_iter=1,8
-      if (gmax_orb <= thrGrad) exit
-      n_nr = nr_iter
-      call build_cp_hessian_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
-                               nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, Jz_ref, &
-                               is_ku, nPairs, pair_pq, nRot, U_sp, M_cp)
-      ! Add tiny Levenberg shift if negative curvature encountered far from minimum
-      call dsyev_check_shift_kr(nRot, M_cp)
-      call svd_pinv_solve_kr(nRot, 1_iwp, M_cp, reshape(-g_sa(1:nRot), [nRot, 1_iwp]), &
-                             1.0e-10_wp, dx_nr, rank_cp, smin_cp, smax_cp)
-      f1 = maxval(abs(dx_nr(:, 1)))
-      if (f1 > 0.25_wp) dx_nr(:, 1) = dx_nr(:, 1) * (0.25_wp / f1)
-
-      E_prev = E_sa
-      step_len = One
-      do ls_step=1,8
-        call unpack_kappa_vec_kr(mk, nsp, is_ku, nPairs, pair_pq, nRot, step_len * dx_nr(:, 1), kappa_mat)
-        call exp_antiherm_kr(nsp, kappa_mat, expK)
-        U_trial(:,:) = matmul(U_sp, expK)
-        if (.not. is_ku) call enforce_kramers_pairs_kr(nsp, U_trial)
-        call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
-                                     nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_trial, .false., Jz_ref, &
-                                     E_trial, root_ene_trial, ci_trial, H_ci, F_core_sp, F_tot_sp, W_sa)
-        call pack_grad_vec_kr(nsp, is_ku, nPairs, pair_pq, nRot, W_sa, g_trial)
-        if ((E_trial <= E_prev + 1.0e-12_wp) .or. (maxval(abs(g_trial(1:nRot))) < 0.8_wp * gmax_orb)) exit
-        step_len = Half * step_len
-      end do
-      U_sp(:,:) = U_trial(:,:)
-      E_sa = E_trial
-      root_ene(:) = root_ene_trial(:)
-      ci_vecs(:,:) = ci_trial(:,:)
-      g_sa(1:nRot) = g_trial(1:nRot)
-      gmax_orb = maxval(abs(g_sa(1:nRot)))
-      write(u6,'(1X,A,I2,A,F18.10,A,ES11.3,A,I0,A,I0)') ' NR-Polish ', nr_iter, ': E_SA = ', &
-        E_sa, ' Ha | max|g_orb| = ', gmax_orb, ' | rank = ', rank_cp, '/', nRot
-    end do
-    call mma_deallocate(dx_nr)
-    call mma_deallocate(M_cp)
   end if
 
   ! ====================================================================
-  ! Semi-canonicalize spinors inside each invariant subspace & final CI
+  ! Second-order phase and final orientation: trust-region minimization of
+  ! E_SA with the exact analytic Hessian H (kr_lin_derivs: orbital Hessian
+  ! with the full CI response, no finite differences) and state following
+  ! through root crossings. The first trial of each iteration is a Newton
+  ! step in which negative eigenvalues h of H are replaced by max(|h|, 1e-3)
+  ! (kr_newton_step), the fallback the exact trust-region step (kr_tr_step).
+  ! Both use only the eigenvectors of H along which g has a component, so
+  ! they keep the symmetry of the orbitals: negative curvature orthogonal to
+  ! g (spin polarization, for instance) is not followed, and descent along
+  ! negative curvature is damped, which keeps core-excited (KRCVs) states
+  ! from collapsing. It stops when the 2-norm of the gradient is below THRS; that
+  ! norm does not change when the spinors are semi-canonicalized inside
+  ! their spaces, so the largest component printed in the final orientation
+  ! is below THRS too. The convergence is decided on that final, printed
+  ! value; if it is not below THRS the optimization continues from the final
+  ! orientation. At the end the exact Hessian is checked for negative
+  ! eigenvalues (reported, not followed).
   ! ====================================================================
   call mma_allocate(eps_sp, nsp, Label='kr_eps')
-  call semicanonicalize_subspaces_kr(nsp, is_ku, nSub, sub_start_sp(1:nSub), sub_len_sp(1:nSub), F_tot_sp, U_sp, eps_sp)
-  if (.not. is_ku) call enforce_kramers_pairs_kr(nsp, U_sp)
+  tr_rad = 0.25_wp
+  hess_cur = .false.
+  eval_cur = .true.
+  final_rounds: do i_round=1,4
+    if (do_opt) then
+      tr_loop: do
+        if (gnorm_orb <= thrGrad) exit tr_loop
+        if (n_nr >= MAX_TR) exit tr_loop
+        n_nr = n_nr + 1
+        if (.not. hess_cur) then
+          call kr_hessian_at_kr()
+        end if
+        n_rej = 0
+        ! The first trial is the Newton step of kr_newton_step (negative eigenvalues h replaced by
+        ! max(|h|, 1e-3)), without the trust radius: along a nearly flat direction it can be much longer
+        ! than a radius set by earlier steps. It is skipped when it is longer than 1, or when it is the
+        ! trust-region step anyway; if it is not accepted, the trust-region step follows with the radius
+        ! unchanged.
+        newton_try = .true.
+        tr_try: do
+          if (newton_try) then
+            call kr_newton_step(nRot, hev, Vh, g_sa(1:nRot), s_tr, hmin_r, n_used_tr)
+          else
+            call kr_tr_step(nRot, hev, Vh, g_sa(1:nRot), tr_rad, s_tr, lam_tr)
+          end if
+          step_len = sqrt(sum(s_tr(:)**2))
+          ! predicted decrease of E_SA from the quadratic model
+          g_mod(:) = g_sa(1:nRot) + matmul(M_cp, s_tr)
+          pred = -(sum(g_sa(1:nRot) * s_tr(:)) + Half * sum(s_tr(:) * (g_mod(:) - g_sa(1:nRot))))
+          if (newton_try) then
+            if ((step_len > One) .or. (.not. (pred > Zero)) .or. ((hmin_r > Zero) .and. (step_len <= tr_rad))) then
+              newton_try = .false.
+              cycle tr_try
+            end if
+          end if
+          call unpack_kappa_vec_kr(mk, nsp, is_ku, nPairs, pair_pq, nRot, s_tr, kappa_mat)
+          call exp_antiherm_kr(nsp, kappa_mat, expK)
+          U_trial(:,:) = matmul(U_sp, expK)
+          if (.not. is_ku) call enforce_kramers_pairs_kr(nsp, U_trial)
+          call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
+                                       nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_trial, .false., &
+                                       Jz_ref, E_trial, root_ene_trial, ci_trial, H_ci, F_core_sp, F_tot_sp, W_sa)
+          eval_cur = .false.
+          call pack_grad_vec_kr(nsp, is_ku, nPairs, pair_pq, nRot, W_sa, g_trial)
+          dE_orb = E_trial - E_sa
+          ! Below the numerical noise of the energy its decrease cannot be measured. The merit function
+          ! is then the gradient norm, against the model gradient g + H s of the exact Hessian; the
+          ! energy must not rise above the noise.
+          e_noise = 1.0e2_wp * epsilon(One) * max(One, abs(E_sa))
+          if (pred <= 1.0e1_wp * e_noise) then
+            f1 = gnorm_orb - sqrt(sum(g_mod(:)**2))
+            f2 = gnorm_orb - sqrt(sum(g_trial(1:nRot)**2))
+            rho_tr = Zero
+            if (f1 > Zero) rho_tr = f2 / f1
+            ls_ok = (dE_orb <= e_noise) .and. (rho_tr > 1.0e-1_wp)
+          else
+            rho_tr = -dE_orb / pred
+            ls_ok = (rho_tr > 1.0e-2_wp)
+          end if
+          if (newton_try) then
+            if (ls_ok) then
+              if (rho_tr > 0.75_wp) tr_rad = max(tr_rad, min(step_len, One))
+              exit tr_try
+            end if
+            newton_try = .false.
+            cycle tr_try
+          end if
+          if (rho_tr < 0.25_wp) then
+            tr_rad = max(0.25_wp * step_len, 1.0e-7_wp)
+          else if ((rho_tr > 0.75_wp) .and. (step_len > 0.9_wp * tr_rad)) then
+            tr_rad = min(Two * tr_rad, One)
+          end if
+          if (ls_ok) exit tr_try
+          n_rej = n_rej + 1
+          if (n_rej >= 25) exit tr_try
+        end do tr_try
+        if (.not. ls_ok) then
+          write(u6,'(1X,A)') ' Trust-region Newton: no acceptable step (25 rejections); the optimization stops here.'
+          exit tr_loop
+        end if
+        call kr_follow_at_trial_kr()
+        U_sp(:,:) = U_trial(:,:)
+        dE_orb = E_trial - E_sa
+        E_sa = E_trial
+        root_ene(:) = root_ene_trial(:)
+        ci_vecs(:,:) = ci_trial(:,:)
+        g_sa(1:nRot) = g_trial(1:nRot)
+        gmax_orb = maxval(abs(g_sa(1:nRot)))
+        gnorm_orb = sqrt(sum(g_sa(1:nRot)**2))
+        eval_cur = .true.
+        hess_cur = .false.
+        write(u6,'(1X,A,I3,A,F18.10,A,ES11.3,A,ES10.3,A,ES10.3,A,ES10.3,A,I0,A,I0)') ' Iter ', n_lbfgs + n_nr, &
+          ' (TR-Newton): E_SA = ', E_sa, ' Ha | dE = ', dE_orb, ' | max|g| = ', gmax_orb, ' | |step| = ', step_len, &
+          ' | lowest Hessian eigenvalue = ', hev(1), ' | rejected steps = ', n_rej, ' | modes used = ', n_used_tr
+      end do tr_loop
+    end if
 
-  call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
-                               nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_sp, .true., Jz_ref, &
-                               E_sa, root_ene, ci_vecs, H_ci, F_core_sp, F_tot_sp, W_sa)
-  do i=1,nsp
-    eps_sp(i) = real(F_tot_sp(i, i), kind=wp)
-  end do
-  if (nRot > 0) then
+    ! Semi-canonicalize the spinors inside each invariant space (this needs the Fock matrix at U_sp)
+    if (.not. eval_cur) then
+      call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
+                                   nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_sp, .false., Jz_ref, &
+                                   E_sa, root_ene, ci_vecs, H_ci, F_core_sp, F_tot_sp, W_sa)
+    end if
+    call semicanonicalize_subspaces_kr(nsp, is_ku, nSub, sub_start_sp(1:nSub), sub_len_sp(1:nSub), F_tot_sp, U_sp, eps_sp)
+    if (.not. is_ku) call enforce_kramers_pairs_kr(nsp, U_sp)
+
+    call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
+                                 nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_sp, .true., Jz_ref, &
+                                 E_sa, root_ene, ci_vecs, H_ci, F_core_sp, F_tot_sp, W_sa)
+    eval_cur = .true.
+    hess_cur = .false.
+    do i=1,nsp
+      eps_sp(i) = real(F_tot_sp(i, i), kind=wp)
+    end do
+    if (nRot > 0) then
+      call pack_grad_vec_kr(nsp, is_ku, nPairs, pair_pq, nRot, W_sa, g_sa)
+      gmax_orb = maxval(abs(g_sa(1:nRot)))
+      gnorm_orb = sqrt(sum(g_sa(1:nRot)**2))
+    else
+      gmax_orb = Zero
+      gnorm_orb = Zero
+    end if
+    if (.not. need_hess) exit final_rounds
+
+    ! Exact Hessian at the final point: stability of the solution, and the Z-vector equations below
+    call kr_hessian_at_kr()
+    n_neg = count(hev(1:nRot) < -1.0e-6_wp)
+    hmin_final = hev(1)
+    if (.not. do_opt) exit final_rounds
+    if (.not. (gmax_orb <= thrGrad)) then
+      if (n_nr < MAX_TR) cycle final_rounds
+      exit final_rounds
+    end if
+    exit final_rounds
+  end do final_rounds
+
+  ! A saddle point of E_SA: the energy along the lowest eigenvector of the Hessian (steps of +-0.1) tells
+  ! whether that direction breaks a symmetry of the solution (the energy is then even along it). The
+  ! orbitals do not move; the evaluation at U_sp is repeated afterwards.
+  if (n_neg > 0) then
+    call kr_profile_try_kr(One, e_plus)
+    call kr_profile_try_kr(-One, e_minus)
+    e_noise = 1.0e2_wp * epsilon(One) * max(One, abs(E_sa))
+    prof_even = abs(e_plus - e_minus) <= 1.0e1_wp * e_noise
+    call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
+                                 nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_sp, .true., Jz_ref, &
+                                 E_sa, root_ene, ci_vecs, H_ci, F_core_sp, F_tot_sp, W_sa)
     call pack_grad_vec_kr(nsp, is_ku, nPairs, pair_pq, nRot, W_sa, g_sa)
     gmax_orb = maxval(abs(g_sa(1:nRot)))
     gnorm_orb = sqrt(sum(g_sa(1:nRot)**2))
-  else
-    gmax_orb = Zero
-    gnorm_orb = Zero
+    eval_cur = .true.
   end if
 
   ! Verify spinor unitarity U_sp^+ U_sp == I_nsp and Kramers pairing residual
@@ -3945,7 +4123,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
     iReturn = _RC_NOT_CONVERGED_
     call StatusLine('RASSCF: ','KR-SA-GASSCF not converged')
     write(u6,'(6X,A,I0,A,I0,A,I0,A)') 'No convergence after ', n_lbfgs + n_nr, ' iterations (', n_lbfgs, &
-      ' L-BFGS, ', n_nr, ' Newton-Raphson)'
+      ' L-BFGS, ', n_nr, ' trust-region Newton)'
     write(u6,'(6X,A,ES11.3,A,ES11.3,A)') 'Largest orbital gradient component ', gmax_orb, ' > threshold ', thrGrad, ' (THRS)'
     write(u6,'(6X,A)') 'The relaxed (Z-vector) densities and properties assume a converged wave function.'
     call WarningMessage(1,'KR-SA-GASSCF: the orbital optimization did not converge.')
@@ -3953,6 +4131,71 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
       ' Ha | max|g_SA| = ', gmax_orb, ' | ||U^+U-I||_max = ', tr_err
   end if
   if (.not. is_ku) write(u6,'(1X,A,ES11.3)') ' Exact Kramers pairing residual max||psi_{2p} - T psi_{2p-1}|| = ', krm_err
+  if (nRot > 0) write(u6,'(1X,A,ES11.3,A,I0,A,I0,A)') ' Orbital gradient 2-norm = ', gnorm_orb, ' | iterations: ', n_lbfgs, &
+    ' L-BFGS, ', n_nr, ' trust-region Newton'
+  if (need_hess) then
+    write(u6,'(1X,A,ES11.3,A,I0)') ' Exact Hessian at the final point: lowest eigenvalue = ', hmin_final, &
+      ', negative eigenvalues (< -1e-6) = ', n_neg
+    if (n_neg > 0) then
+      write(u6,'(6X,A)') 'The final point is a saddle point of the averaged energy, not a minimum. Directions of'
+      write(u6,'(6X,A)') 'negative curvature along which the gradient has no component are not followed.'
+      write(u6,'(6X,A,ES11.3,A,ES11.3,A)') 'Along the lowest eigenvector (steps of +-0.1): E(+) + E(-) - 2E = ', &
+        e_plus + e_minus - Two * E_sa, ', E(+) - E(-) = ', e_plus - e_minus, ' hartree.'
+      if (prof_even) then
+        write(u6,'(6X,A)') 'The energy is even along it (to numerical precision), as along a direction that breaks an'
+        write(u6,'(6X,A)') 'exact symmetry of the solution (for example by spin polarization): it decreases both ways.'
+      else
+        write(u6,'(6X,A)') 'The energy is not even along it. A small odd part points to an approximate symmetry (for'
+        write(u6,'(6X,A)') 'example spin polarization with weak spin-orbit coupling); otherwise a lower stationary'
+        write(u6,'(6X,A)') 'point of the same symmetry may exist.'
+      end if
+      if (igas_cvs > 0) write(u6,'(6X,A)') 'With KRCVs, core-excited states are saddle points of the averaged energy.'
+      call WarningMessage(1,'KR-SA-GASSCF: the final orbitals are a saddle point of the averaged energy.')
+    end if
+  end if
+  if (n_flip > 0) then
+    write(u6,'(1X,A,I0,A,256(1X,I0))') ' State following changed the averaged roots ', n_flip, &
+      ' time(s); the averaged CI roots are now:', iRoot_idx(1:nRoots)
+    do i=1,nDet
+      if (any(iRoot_idx(1:nRoots) == i)) cycle
+      if (root_ene(i) < maxval(root_ene(iRoot_idx(1:nRoots)))) then
+        write(u6,'(6X,A,I0,A)') 'CI root ', i, ' is not averaged but lies below the highest averaged root.'
+      end if
+    end do
+  end if
+  ! A group of degenerate roots split into averaged and not averaged ones: the averaged energy is not
+  ! differentiable there, and the result depends on which of the degenerate roots are averaged
+  if (kr_split_degenerate(nDet, nRoots, iRoot_idx(1:nRoots), root_ene)) then
+    do i=1,nDet
+      if (any(iRoot_idx(1:nRoots) == i)) cycle
+      do j=1,nRoots
+        if (abs(root_ene(iRoot_idx(j)) - root_ene(i)) <= 1.0e-8_wp) then
+          write(u6,'(6X,A,I0,A,I0,A,ES11.3,A)') 'CI root ', iRoot_idx(j), ' is averaged and CI root ', i, &
+            ' is not, but their energies differ by only ', abs(root_ene(iRoot_idx(j)) - root_ene(i)), ' hartree.'
+        end if
+      end do
+    end do
+    write(u6,'(6X,A)') 'The averaged roots split a group of degenerate roots (for example the components of a multiplet):'
+    write(u6,'(6X,A)') 'the averaged energy is not differentiable there, and the result depends on which degenerate'
+    write(u6,'(6X,A)') 'roots are averaged. Average all the roots of the group (CIROot).'
+    call WarningMessage(1,'KR-SA-GASSCF: the averaged roots split a group of degenerate roots.')
+  end if
+
+  ! Test check only (environment variable MOLCAS_KRGAS_HESSCHECK set): compare the exact Hessian with
+  ! central finite differences of the analytic gradient. Not used by the optimization.
+  env_val = ''
+  call get_environment_variable('MOLCAS_KRGAS_HESSCHECK', env_val)
+  if (need_hess .and. (len_trim(env_val) > 0)) then
+    call mma_allocate(dx_nr, nRot, nRot, Label='kr_Hfd')
+    call build_cp_hessian_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
+                             nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, Jz_ref, &
+                             is_ku, nPairs, pair_pq, nRot, U_sp, dx_nr)
+    f1 = maxval(abs(dx_nr(:,:) - M_cp(:,:)))
+    write(u6,'(1X,A,ES11.3,A,ES11.3)') ' Hessian test check: max|H(exact) - H(finite differences)| = ', f1, &
+      ' | max|H| = ', maxval(abs(M_cp(:,:)))
+    call Add_Info('KRGAS_HESS_FDERR', [f1], 1, 6)
+    call mma_deallocate(dx_nr)
+  end if
 
   ! Reorder selected roots iRoot_idx(1:nRoots) into leading slots of root_ene_trial & ci_trial for downstream RDM/ZVec/WFX
   do i=1,nRoots
@@ -3964,6 +4207,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   ! Values compared by the test suite (pymolcas verify)
   call Add_Info('E_KRGAS', root_ene_trial(1:nRoots), nRoots, 8)
   call Add_Info('KRGAS_CONV', [merge(One, Zero, orb_conv)], 1, 1)
+  if (need_hess) call Add_Info('KRGAS_HESS_NNEG', [real(n_neg, kind=wp)], 1, 1)
 
   ! ====================================================================
   ! Compute unrelaxed spinor 1-RDMs, transition spinor 1-RDMs, & Z-vector
@@ -4015,9 +4259,6 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
     call mma_allocate(W_root, nsp, nsp, Label='kr_Wrt')
     call mma_allocate(g_roots, nRot, nRoots, Label='kr_grt')
     call mma_allocate(z_roots, nRot, nRoots, Label='kr_zrt')
-    call mma_allocate(M_cp, nRot, nRot, Label='kr_Mcp')
-    call mma_allocate(H_ci_p, nDet, nDet, Label='kr_Hcp')
-    call mma_allocate(H_ci_m, nDet, nDet, Label='kr_Hcm')
     call mma_allocate(dH_ci, nDet, nDet, Label='kr_dHc')
     call mma_allocate(cbar_j, nDet, Label='kr_cbj')
     call mma_allocate(dgamma_ci, nact_sp, nact_sp, Label='kr_dgc')
@@ -4035,10 +4276,8 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
       call pack_grad_vec_kr(nsp, is_ku, nPairs, pair_pq, nRot, W_root, g_roots(:, i))
     end do
 
-    ! Build exact coupled-perturbed SA-GASSCF Hessian M_cp and solve M_cp^T z^(I) = -g^(I) via SVD
-    call build_cp_hessian_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
-                             nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, Jz_ref, &
-                             is_ku, nPairs, pair_pq, nRot, U_sp, M_cp)
+    ! Solve M_cp^T z^(I) = -g^(I) via SVD, with the exact CI-relaxed Hessian M_cp at the final point
+    ! (kr_lin_derivs, computed after the final orientation above)
     rcond_cp = 1.0e-10_wp
     call svd_pinv_solve_kr(nRot, nRoots, transpose(M_cp), -g_roots, rcond_cp, z_roots, rank_cp, smin_cp, smax_cp)
     write(u6,'(1X,A,I0,A,I0,A,ES11.3,A,ES11.3)') ' Coupled-Perturbed Z-Vector SVD: rank = ', rank_cp, '/', nRot, &
@@ -4053,20 +4292,10 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
       dgamma_orb(:,:) = matmul(gamma_sa_full, transpose(kappa_mat)) - matmul(transpose(kappa_mat), gamma_sa_full)
       dgamma_orb(:,:) = Half * (dgamma_orb(:,:) + conjg(transpose(dgamma_orb(:,:))))
 
-      ! 2. Coupled CI Z-vector relaxation from directional derivative H'_ci[kappa^(I)]
-      f2 = 1.0e-6_wp / f1
-      call exp_antiherm_kr(nsp,  f2 * kappa_mat, expK)
-      U_trial(:,:) = matmul(U_sp, expK)
-      call build_hci_at_U_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
-                             PotNuc, h2c_ref, eri_mo, U_trial, H_ci_p)
-
-      call exp_antiherm_kr(nsp, -f2 * kappa_mat, expK)
-      U_trial(:,:) = matmul(U_sp, expK)
-      call build_hci_at_U_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
-                             PotNuc, h2c_ref, eri_mo, U_trial, H_ci_m)
-
-      dH_ci(:,:) = (H_ci_p(:,:) - H_ci_m(:,:)) / (Two * f2)
-      dH_ci(:,:) = Half * (dH_ci(:,:) + conjg(transpose(dH_ci(:,:))))
+      ! 2. Coupled CI Z-vector relaxation from the directional derivative H'_ci[kappa^(I)], analytic
+      call kr_lin_derivs(2_iwp, mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, nRoots, iRoot_idx(1:nRoots), &
+                         weights(1:nRoots), h2c_ref, eri_mo, U_sp, root_ene, ci_vecs, is_ku, nPairs, pair_pq, nRot, &
+                         g_sa(1:nRot), 1_iwp, z_roots(:, i:i), dum_r, dH_ci, chk_err, deg_cpl)
 
       dgamma_ci(:,:) = CZ
       do j=1,nRoots
@@ -4094,9 +4323,11 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
     call mma_deallocate(dgamma_ci)
     call mma_deallocate(cbar_j)
     call mma_deallocate(dH_ci)
-    call mma_deallocate(H_ci_m)
-    call mma_deallocate(H_ci_p)
     call mma_deallocate(M_cp)
+    call mma_deallocate(g_mod)
+    call mma_deallocate(s_tr)
+    call mma_deallocate(Vh)
+    call mma_deallocate(hev)
     call mma_deallocate(z_roots)
     call mma_deallocate(g_roots)
     call mma_deallocate(W_root)
@@ -4289,6 +4520,10 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   call mh5_init_attr(h5id, 'N_DET', nDet)
   call mh5_init_attr(h5id, 'N_ROOTS', nRoots)
   call mh5_init_attr(h5id, 'MAX_ORB_GRAD', gmax_orb)
+  call mh5_init_attr(h5id, 'ORB_GRAD_NORM', gnorm_orb)
+  call mh5_init_attr(h5id, 'ORB_CONVERGED', merge(1_iwp, 0_iwp, orb_conv))
+  call mh5_init_attr(h5id, 'HESSIAN_LOWEST_EIG', hmin_final)
+  call mh5_init_attr(h5id, 'HESSIAN_N_NEGATIVE', n_neg)
 
   call run2h5_molinfo(h5id)
   call one2h5_ovlmat(h5id, nSym_l, nBas_l)
@@ -4440,6 +4675,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   call mma_deallocate(Gamma2_r)
   call mma_deallocate(gamma_act_r)
   call mma_deallocate(eps_sp)
+  call mma_deallocate(ci_sel)
   call mma_deallocate(g_trial)
   call mma_deallocate(g_prev)
   call mma_deallocate(g_sa)
@@ -4503,38 +4739,889 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   call mma_deallocate(det_bits)
   call mma_deallocate(weights)
   call mma_deallocate(iRoot_idx)
+
+contains
+
+  subroutine kr_hessian_at_kr()
+    ! Exact Hessian at U_sp (from the CI eigenpairs root_ene, ci_vecs of the evaluation at U_sp) and its
+    ! eigen-decomposition. The Hellmann-Feynman energy derivatives along every rotation must reproduce
+    ! the gradient of the generalized Fock matrix; a mismatch is an internal error.
+    real(kind=wp) :: tol
+    call kr_lin_derivs(1_iwp, mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, nRoots, iRoot_idx(1:nRoots), &
+                       weights(1:nRoots), h2c_ref, eri_mo, U_sp, root_ene, ci_vecs, is_ku, nPairs, pair_pq, nRot, &
+                       g_sa(1:nRot), 0_iwp, dum_r, M_cp, dum_c, chk_err, deg_cpl)
+    tol = 1.0e-9_wp + 1.0e-6_wp * maxval(abs(g_sa(1:nRot)))
+    if (.not. (chk_err <= tol)) then
+      write(u6,'(1X,A,ES11.3)') 'KR-SA-GASSCF: the analytic derivatives disagree with the gradient, max error =', chk_err
+      call WarningMessage(2,'KR-SA-GASSCF: inconsistent analytic derivatives (internal error).')
+      call Abend()
+    end if
+    if (deg_cpl > 1.0e-8_wp) then
+      write(u6,'(1X,A,ES11.3)') 'KR-SA-GASSCF: an averaged root is degenerate with a root of another weight, coupling =', deg_cpl
+      call WarningMessage(1,'KR-SA-GASSCF: the averaged energy is not differentiable (degenerate roots of different weight).')
+    end if
+    call dsyev_wrap_kr(nRot, M_cp, hev, Vh)
+    hess_cur = .true.
+  end subroutine kr_hessian_at_kr
+
+  subroutine kr_follow_at_trial_kr()
+    ! State following between U_sp (averaged vectors ci_vecs(:, iRoot_idx)) and U_trial (ci_trial)
+    integer(kind=iwp) :: kk
+    flip = .false.
+    if (nRoots >= nDet) return
+    do kk=1,nRoots
+      ci_sel(:, kk) = ci_vecs(:, iRoot_idx(kk))
+    end do
+    call kr_follow_roots(nDet, nRoots, weights(1:nRoots), ci_sel, ci_trial, iRoot_idx(1:nRoots), flip)
+    if (flip) then
+      n_flip = n_flip + 1
+      write(u6,'(1X,A,256(1X,I0))') ' State following: an averaged root crossed another root; averaged CI roots now:', &
+        iRoot_idx(1:nRoots)
+      call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
+                                   nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_trial, .false., &
+                                   Jz_ref, E_trial, root_ene_trial, ci_trial, H_ci, F_core_sp, F_tot_sp, W_sa)
+      call pack_grad_vec_kr(nsp, is_ku, nPairs, pair_pq, nRot, W_sa, g_trial)
+    end if
+  end subroutine kr_follow_at_trial_kr
+
+  subroutine kr_profile_try_kr(sgn, e_out)
+    ! Energy at U_trial = U_sp exp(kappa(sgn 0.1 v_1)), v_1 the lowest eigenvector of the Hessian; it
+    ! overwrites the arrays of the evaluation (H_ci, F_core_sp, F_tot_sp, W_sa)
+    real(kind=wp), intent(in) :: sgn
+    real(kind=wp), intent(out) :: e_out
+    s_tr(:) = sgn * 0.1_wp * Vh(:, 1)
+    call unpack_kappa_vec_kr(mk, nsp, is_ku, nPairs, pair_pq, nRot, s_tr, kappa_mat)
+    call exp_antiherm_kr(nsp, kappa_mat, expK)
+    U_trial(:,:) = matmul(U_sp, expK)
+    if (.not. is_ku) call enforce_kramers_pairs_kr(nsp, U_trial)
+    call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
+                                 nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_trial, .false., &
+                                 Jz_ref, E_trial, root_ene_trial, ci_trial, H_ci, F_core_sp, F_tot_sp, W_sa)
+    call pack_grad_vec_kr(nsp, is_ku, nPairs, pair_pq, nRot, W_sa, g_trial)
+    eval_cur = .false.
+    e_out = E_trial
+  end subroutine kr_profile_try_kr
+
 end subroutine Run_KR_SAGASSCF
 
-subroutine dsyev_check_shift_kr(n, M_mat)
-  ! If Hessian has genuine negative eigenvalues during NR polishing, flip to max(|lambda|, 1e-3)
-  ! while keeping near-zero redundant modes (< 1e-7) at zero so SVD pseudoinverse projects them out
-  integer(kind=iwp), intent(in) :: n
-  real(kind=wp), intent(inout) :: M_mat(n, n)
-  real(kind=wp), allocatable :: w(:), V(:,:), Vsc(:,:)
-  integer(kind=iwp) :: k
-  real(kind=wp) :: lam
-
-  call mma_allocate(w, n, Label='kr_dsw')
-  call mma_allocate(V, n, n, Label='kr_dsV')
-  call dsyev_wrap_kr(n, M_mat, w, V)
-  if (w(1) < -1.0e-6_wp) then
-    call mma_allocate(Vsc, n, n, Label='kr_dsS')
-    do k=1,n
-      if (abs(w(k)) < 1.0e-7_wp) then
-        lam = Zero
-      else if (w(k) < Zero) then
-        lam = max(abs(w(k)), 1.0e-3_wp)
-      else
-        lam = w(k)
+pure function kr_occ_move_closed(ngas, gas_pairs, cum_min, cum_max, ndet, occ_gas, a, b) result(closed)
+  ! .true. if moving one electron from GAS a to GAS b keeps every occupation pattern of the CI space
+  ! inside the space (cumulative constraints and capacities), i.e. the CI space is closed under the
+  ! excitations from a to b
+  integer(kind=iwp), intent(in) :: ngas, gas_pairs(ngas), cum_min(ngas), cum_max(ngas), ndet, occ_gas(ngas, ndet), a, b
+  logical(kind=iwp) :: closed
+  integer(kind=iwp) :: i, g, cum, nocc(ngas)
+  closed = .true.
+  do i=1,ndet
+    if ((occ_gas(a, i) == 0) .or. (occ_gas(b, i) == 2*gas_pairs(b))) cycle
+    nocc(:) = occ_gas(:, i)
+    nocc(a) = nocc(a) - 1
+    nocc(b) = nocc(b) + 1
+    cum = 0
+    do g=1,ngas
+      cum = cum + nocc(g)
+      if ((cum < cum_min(g)) .or. (cum > cum_max(g))) then
+        closed = .false.
+        return
       end if
-      Vsc(:, k) = V(:, k) * lam
     end do
-    M_mat(:,:) = matmul(Vsc, transpose(V))
-    call mma_deallocate(Vsc)
+  end do
+end function kr_occ_move_closed
+
+pure function kr_space_name(id, ngas) result(nm)
+  integer(kind=iwp), intent(in) :: id, ngas
+  character(len=12) :: nm
+  if (id == 1) then
+    nm = 'INACTIVE'
+  else if (id == 2 + ngas) then
+    nm = 'SECONDARY'
+  else
+    write(nm, '(A,I0)') 'GAS', id - 1
   end if
-  call mma_deallocate(V)
-  call mma_deallocate(w)
-end subroutine dsyev_check_shift_kr
+end function kr_space_name
+
+! ======================================================================
+! Analytic linearization of the averaged energy E_SA(U) (second pass):
+! - kr_jk_ref: Coulomb minus exchange G[D] of a spinor density in the
+!   reference basis, with the conventions of the core and active Fock
+!   matrices of evaluate_krgas_state_kr and build_generalized_fock_kr;
+! - kr_bk_rdm12: weighted 1- and 2-RDMs between bra and ket vectors;
+! - kr_lin_derivs: for a rotation U(t) = U exp(tT), the exact derivative
+!   of every intermediate of evaluate_krgas_state_kr (product rule), the
+!   exact first-order CI response (the CI is solved exactly at every U)
+!     dc_I = sum_{J: E_J /= E_I} c_J <J|dH|I> / (E_I - E_J),
+!   and from them the exact CI-relaxed orbital Hessian, or the derivative
+!   of the CI Hamiltonian along given rotations. No finite differences.
+! ======================================================================
+
+subroutine kr_jk_ref(mk, nsp, eri_mo, eri_x, D_ref, G_ref)
+  ! G_ref(2(p-1)+s, 2(q-1)+t) = delta_st sum_rs (pq|rs) [D(2s-1,2r-1) + D(2s,2r)]
+  !                           - sum_rs (pr|sq) D(2(r-1)+s, 2(s-1)+t)
+  ! with eri_x(pq, rs) = (pr|sq) (columns pq = p + (q-1) mk, rs = r + (s-1) mk)
+  integer(kind=iwp), intent(in) :: mk, nsp
+  real(kind=wp), intent(in) :: eri_mo(mk*mk, mk*mk), eri_x(mk*mk, mk*mk)
+  complex(kind=wp), intent(in) :: D_ref(nsp, nsp)
+  complex(kind=wp), intent(out) :: G_ref(nsp, nsp)
+  real(kind=wp), allocatable :: dv(:,:), rv(:,:)
+  integer(kind=iwp) :: mk2, p, q, r, s, sig, tau, k, ic
+  external :: dgemm_
+
+  mk2 = mk*mk
+  G_ref(:,:) = CZ
+  if (mk2 <= 0) return
+  call mma_allocate(dv, mk2, 10_iwp, Label='kr_jkd')
+  call mma_allocate(rv, mk2, 10_iwp, Label='kr_jkr')
+  do s=1,mk
+    do r=1,mk
+      k = r + (s-1)*mk
+      dv(k, 1) = real(D_ref(2*s-1, 2*r-1) + D_ref(2*s, 2*r), kind=wp)
+      dv(k, 2) = aimag(D_ref(2*s-1, 2*r-1) + D_ref(2*s, 2*r))
+      do tau=1,2
+        do sig=1,2
+          ic = 2*(sig + 2*(tau-1)) + 1
+          dv(k, ic)   = real(D_ref(2*(r-1)+sig, 2*(s-1)+tau), kind=wp)
+          dv(k, ic+1) = aimag(D_ref(2*(r-1)+sig, 2*(s-1)+tau))
+        end do
+      end do
+    end do
+  end do
+  call dgemm_('N', 'N', mk2, 2_iwp, mk2, One, eri_mo, mk2, dv(:,1:2), mk2, Zero, rv(:,1:2), mk2)
+  call dgemm_('N', 'N', mk2, 8_iwp, mk2, One, eri_x, mk2, dv(:,3:10), mk2, Zero, rv(:,3:10), mk2)
+  do q=1,mk
+    do p=1,mk
+      k = p + (q-1)*mk
+      G_ref(2*p-1, 2*q-1) = cmplx(rv(k, 1), rv(k, 2), kind=wp)
+      G_ref(2*p,   2*q  ) = cmplx(rv(k, 1), rv(k, 2), kind=wp)
+      do tau=1,2
+        do sig=1,2
+          ic = 2*(sig + 2*(tau-1)) + 1
+          G_ref(2*(p-1)+sig, 2*(q-1)+tau) = G_ref(2*(p-1)+sig, 2*(q-1)+tau) - cmplx(rv(k, ic), rv(k, ic+1), kind=wp)
+        end do
+      end do
+    end do
+  end do
+  call mma_deallocate(rv)
+  call mma_deallocate(dv)
+end subroutine kr_jk_ref
+
+subroutine kr_bk_rdm12(ndet, dets, nact_sp, nvec, wts, bra, ket, gam, Gam2)
+  ! gam(t,u)        = sum_k wts(k) <bra_k| a+_t a_u |ket_k>
+  ! Gam2(t,u,v,w)   = sum_k wts(k) <bra_k| a+_t a+_v a_w a_u |ket_k>
+  ! (compute_active_1rdm_kr and compute_sa_active_2rdm_kr with different bra and ket)
+  integer(kind=iwp), intent(in) :: ndet, dets(ndet), nact_sp, nvec
+  real(kind=wp), intent(in) :: wts(nvec)
+  complex(kind=wp), intent(in) :: bra(ndet, nvec), ket(ndet, nvec)
+  complex(kind=wp), intent(out) :: gam(nact_sp, nact_sp), Gam2(nact_sp, nact_sp, nact_sp, nact_sp)
+  integer(kind=iwp) :: occ_list(64), vir_list(64)
+  integer(kind=iwp) :: Jdet, Idet, bits, bits1, bits2, nocc, nvir, sp, ia, ib, ja, jb, p, q, r, s, k, kv
+  real(kind=wp) :: ph1
+  complex(kind=wp) :: rho, wd
+
+  gam(:,:) = CZ
+  Gam2(:,:,:,:) = CZ
+  do Jdet=1,ndet
+    bits = dets(Jdet)
+    nocc = 0
+    nvir = 0
+    do sp=1,nact_sp
+      if (btest(bits, sp - 1)) then
+        nocc = nocc + 1
+        occ_list(nocc) = sp
+      else
+        nvir = nvir + 1
+        vir_list(nvir) = sp
+      end if
+    end do
+
+    wd = CZ
+    do kv=1,nvec
+      wd = wd + wts(kv) * conjg(bra(Jdet, kv)) * ket(Jdet, kv)
+    end do
+    do ia=1,nocc
+      p = occ_list(ia)
+      gam(p, p) = gam(p, p) + wd
+      do ib=1,nocc
+        if (ib == ia) cycle
+        q = occ_list(ib)
+        Gam2(p, p, q, q) = Gam2(p, p, q, q) + wd
+        Gam2(p, q, q, p) = Gam2(p, q, q, p) - wd
+      end do
+    end do
+
+    do ia=1,nocc
+      q = occ_list(ia)
+      do ja=1,nvir
+        p = vir_list(ja)
+        bits1 = ibset(ibclr(bits, q - 1), p - 1)
+        Idet = find_det_kr(ndet, dets, bits1)
+        if (Idet > 0) then
+          rho = CZ
+          do kv=1,nvec
+            rho = rho + wts(kv) * conjg(bra(Idet, kv)) * ket(Jdet, kv)
+          end do
+          ph1 = fermi_phase_single_kr(bits, p, q)
+          rho = ph1 * rho
+          gam(p, q) = gam(p, q) + rho
+          do ib=1,nocc
+            k = occ_list(ib)
+            if (k == q) cycle
+            Gam2(p, q, k, k) = Gam2(p, q, k, k) + rho
+            Gam2(k, k, p, q) = Gam2(k, k, p, q) + rho
+            Gam2(p, k, k, q) = Gam2(p, k, k, q) - rho
+            Gam2(k, q, p, k) = Gam2(k, q, p, k) - rho
+          end do
+        end if
+      end do
+    end do
+
+    do ia=1,nocc-1
+      q = occ_list(ia)
+      do ib=ia+1,nocc
+        s = occ_list(ib)
+        do ja=1,nvir-1
+          p = vir_list(ja)
+          do jb=ja+1,nvir
+            r = vir_list(jb)
+            bits1 = ibset(ibclr(bits, s - 1), r - 1)
+            bits2 = ibset(ibclr(bits1, q - 1), p - 1)
+            Idet = find_det_kr(ndet, dets, bits2)
+            if (Idet > 0) then
+              rho = CZ
+              do kv=1,nvec
+                rho = rho + wts(kv) * conjg(bra(Idet, kv)) * ket(Jdet, kv)
+              end do
+              ph1 = fermi_phase_single_kr(bits, r, s) * fermi_phase_single_kr(bits1, p, q)
+              rho = ph1 * rho
+              Gam2(p, q, r, s) = Gam2(p, q, r, s) + rho
+              Gam2(r, s, p, q) = Gam2(r, s, p, q) + rho
+              Gam2(p, s, r, q) = Gam2(p, s, r, q) - rho
+              Gam2(r, q, p, s) = Gam2(r, q, p, s) - rho
+            end if
+          end do
+        end do
+      end do
+    end do
+  end do
+end subroutine kr_bk_rdm12
+
+subroutine kr_lin_derivs(mode, mk, nsp, ncore_sp, nact_sp, act_off, ndet, dets, nact_el, nRoots, iRoot_idx, weights, &
+                         h2c_ref, eri_mo, U_sp, root_ene, ci_vecs, is_ku, nPairs, pair_pq, nRot, g_chk, nGen, Gen_x, &
+                         Hess, dH_gen, chk_err, deg_cpl)
+  ! mode = 1: Hess = exact CI-relaxed orbital Hessian d2E_SA/dx_mu dx_nu at U_sp, the symmetric part of
+  !           the analytic Jacobian of the gradient (the two differ by terms proportional to the gradient).
+  !           chk_err = max_nu |sum_I w_I <I|dH_nu|I> - g_chk(nu)| (Hellmann-Feynman, a consistency check of
+  !           the derivative of the CI Hamiltonian against the gradient of the generalized Fock matrix).
+  !           deg_cpl = largest |<J|dH_nu|I>| between an averaged root I and a root J degenerate with it
+  !           (|E_I - E_J| < 1e-9) that is not averaged with the same weight: E_SA is not differentiable then.
+  ! mode = 2: dH_gen(:,:,k) = exact derivative of the CI Hamiltonian along the rotation K(Gen_x(:,k)).
+  ! root_ene and ci_vecs are all eigenpairs of H_CI(U_sp), as returned by evaluate_krgas_state_kr.
+  integer(kind=iwp), intent(in) :: mode, mk, nsp, ncore_sp, nact_sp, act_off, ndet, dets(ndet), nact_el, nRoots, &
+                                   iRoot_idx(nRoots), nPairs, pair_pq(2, nPairs), nRot, nGen
+  real(kind=wp), intent(in) :: weights(nRoots), eri_mo(mk, mk, mk, mk), root_ene(ndet), g_chk(nRot), Gen_x(nRot, *)
+  complex(kind=wp), intent(in) :: h2c_ref(nsp, nsp), U_sp(nsp, nsp), ci_vecs(ndet, ndet)
+  logical(kind=iwp), intent(in) :: is_ku
+  real(kind=wp), intent(out) :: Hess(nRot, *), chk_err, deg_cpl
+  complex(kind=wp), intent(out) :: dH_gen(ndet, ndet, *)
+
+  real(kind=wp), parameter :: tol_deg = 1.0e-9_wp
+  integer(kind=iwp) :: mk2, na2, ntX, i, j, k, p, q, r, s, t, u, v, w, X, nu, ngen_l
+  logical(kind=iwp) :: core_blk
+  real(kind=wp) :: de_core, dE_hf, dEij
+  real(kind=wp), allocatable :: eri_x(:,:), xvec(:), Jac(:,:), M_ri(:,:), J_ri(:,:), w2(:)
+  complex(kind=wp), allocatable :: Dm(:,:), Gm(:,:), Fcref(:,:), Fc0(:,:), FcH(:,:), hsp(:,:), Fa0(:,:), Ptil(:,:)
+  complex(kind=wp), allocatable :: Mc(:,:), JE(:,:), Nc(:,:), tXvw(:,:), Csa(:,:), gam(:,:), Gam2(:,:,:,:)
+  complex(kind=wp), allocatable :: Tg(:,:), dU(:,:), C1(:,:), dFc0(:,:), dFcH(:,:), dhs(:,:), dMc(:,:), dJE(:,:), dNc(:,:)
+  complex(kind=wp), allocatable :: dtXvw(:,:), deact(:,:,:,:), dH(:,:), Y(:,:), dc(:,:), bra2(:,:), ket2(:,:)
+  complex(kind=wp), allocatable :: dgam(:,:), dGam2(:,:,:,:), dFa0(:,:), dFt(:,:), dW(:,:), tmp(:,:)
+  complex(kind=wp) :: csum
+  external :: dgemm_, zgemm_
+
+  chk_err = Zero
+  deg_cpl = Zero
+  if (nRot <= 0) return
+  mk2 = mk*mk
+  na2 = nact_sp*nact_sp
+  ntX = nact_sp*nsp
+  ngen_l = nRot
+  if (mode == 2) ngen_l = nGen
+
+  ! ---- intermediates at U_sp ---------------------------------------------------
+  call mma_allocate(eri_x, mk2, mk2, Label='kr_lex')
+  do s=1,mk
+    do r=1,mk
+      do q=1,mk
+        do p=1,mk
+          eri_x(p + (q-1)*mk, r + (s-1)*mk) = eri_mo(p, r, s, q)
+        end do
+      end do
+    end do
+  end do
+  call mma_allocate(Dm, nsp, nsp, Label='kr_lDm')
+  call mma_allocate(Gm, nsp, nsp, Label='kr_lGm')
+  call mma_allocate(Fcref, nsp, nsp, Label='kr_lFcr')
+  call mma_allocate(Fc0, nsp, nsp, Label='kr_lFc0')
+  call mma_allocate(FcH, nsp, nsp, Label='kr_lFcH')
+  call mma_allocate(hsp, nsp, nsp, Label='kr_lhsp')
+  call mma_allocate(tmp, nsp, nsp, Label='kr_ltmp')
+  ! core density U P_c U^+ and core Fock matrix
+  Dm(:,:) = CZ
+  if (ncore_sp > 0) Dm(:,:) = matmul(U_sp(:, 1:ncore_sp), conjg(transpose(U_sp(:, 1:ncore_sp))))
+  call kr_jk_ref(mk, nsp, eri_mo, eri_x, Dm, Gm)
+  Fcref(:,:) = h2c_ref(:,:) + Gm(:,:)
+  tmp(:,:) = matmul(Fcref, U_sp)
+  Fc0(:,:) = matmul(conjg(transpose(U_sp)), tmp)
+  FcH(:,:) = Half * (Fc0(:,:) + conjg(transpose(Fc0(:,:))))
+  tmp(:,:) = matmul(h2c_ref, U_sp)
+  hsp(:,:) = matmul(conjg(transpose(U_sp)), tmp)
+
+  ! active pair densities M(pq,vw), eri*M, N(pq,tX), and (tX|vw)
+  call mma_allocate(Mc, mk2, na2, Label='kr_lMc')
+  call mma_allocate(JE, mk2, na2, Label='kr_lJE')
+  call mma_allocate(Nc, mk2, ntX, Label='kr_lNc')
+  call mma_allocate(tXvw, ntX, na2, Label='kr_ltX')
+  call mma_allocate(M_ri, mk2, 2_iwp*na2, Label='kr_lMri')
+  call mma_allocate(J_ri, mk2, 2_iwp*na2, Label='kr_lJri')
+  call kr_pairdens(U_sp, U_sp, .false., Mc)
+  call kr_eri_times(Mc, JE)
+  call kr_pairdens_tX(U_sp, U_sp, .false., Nc)
+  call zgemm_('T', 'N', ntX, na2, mk2, CO, Nc, mk2, JE, mk2, CZ, tXvw, ntX)
+
+  ! CI quantities (mode 1)
+  if (mode == 1) then
+    call mma_allocate(Csa, ndet, nRoots, Label='kr_lCsa')
+    call mma_allocate(gam, nact_sp, nact_sp, Label='kr_lgam')
+    call mma_allocate(Gam2, nact_sp, nact_sp, nact_sp, nact_sp, Label='kr_lGam')
+    call mma_allocate(Fa0, nsp, nsp, Label='kr_lFa0')
+    call mma_allocate(Ptil, nsp, nsp, Label='kr_lPt')
+    do k=1,nRoots
+      Csa(:, k) = ci_vecs(:, iRoot_idx(k))
+    end do
+    call compute_sa_active_2rdm_kr(ndet, dets, nact_sp, nRoots, weights, Csa, gam, Gam2)
+    Ptil(:,:) = CZ
+    do u=1,nact_sp
+      do t=1,nact_sp
+        Ptil(act_off+u, act_off+t) = gam(t, u)
+      end do
+    end do
+    tmp(:,:) = matmul(Ptil, conjg(transpose(U_sp)))
+    Dm(:,:) = matmul(U_sp, tmp)
+    call kr_jk_ref(mk, nsp, eri_mo, eri_x, Dm, Gm)
+    tmp(:,:) = matmul(Gm, U_sp)
+    Fa0(:,:) = matmul(conjg(transpose(U_sp)), tmp)
+    call mma_allocate(Jac, nRot, nRot, Label='kr_lJac')
+    call mma_allocate(Y, ndet, nRoots, Label='kr_lY')
+    call mma_allocate(dc, ndet, nRoots, Label='kr_ldc')
+    call mma_allocate(bra2, ndet, 2_iwp*nRoots, Label='kr_lbr')
+    call mma_allocate(ket2, ndet, 2_iwp*nRoots, Label='kr_lkt')
+    call mma_allocate(w2, 2_iwp*nRoots, Label='kr_lw2')
+    call mma_allocate(dgam, nact_sp, nact_sp, Label='kr_ldg')
+    call mma_allocate(dGam2, nact_sp, nact_sp, nact_sp, nact_sp, Label='kr_ldG')
+    call mma_allocate(dFa0, nsp, nsp, Label='kr_ldFa')
+    call mma_allocate(dFt, nsp, nsp, Label='kr_ldFt')
+    call mma_allocate(dW, nsp, nsp, Label='kr_ldW')
+    w2(1:nRoots) = weights(1:nRoots)
+    w2(nRoots+1:2*nRoots) = weights(1:nRoots)
+  end if
+
+  ! ---- derivatives along each generator -------------------------------------------
+  call mma_allocate(xvec, nRot, Label='kr_lxv')
+  call mma_allocate(Tg, nsp, nsp, Label='kr_lT')
+  call mma_allocate(dU, nsp, nsp, Label='kr_ldU')
+  call mma_allocate(C1, nsp, nsp, Label='kr_lC1')
+  call mma_allocate(dFc0, nsp, nsp, Label='kr_ldFc')
+  call mma_allocate(dFcH, nsp, nsp, Label='kr_ldFH')
+  call mma_allocate(dhs, nsp, nsp, Label='kr_ldhs')
+  call mma_allocate(dMc, mk2, na2, Label='kr_ldMc')
+  call mma_allocate(dJE, mk2, na2, Label='kr_ldJE')
+  call mma_allocate(dNc, mk2, ntX, Label='kr_ldNc')
+  call mma_allocate(dtXvw, ntX, na2, Label='kr_ldtX')
+  call mma_allocate(deact, nact_sp, nact_sp, nact_sp, nact_sp, Label='kr_ldea')
+  call mma_allocate(dH, ndet, ndet, Label='kr_ldH')
+
+  do nu=1,ngen_l
+    if (mode == 1) then
+      xvec(:) = Zero
+      xvec(nu) = One
+    else
+      xvec(:) = Gen_x(1:nRot, nu)
+    end if
+    call unpack_kappa_vec_kr(mk, nsp, is_ku, nPairs, pair_pq, nRot, xvec, Tg)
+    dU(:,:) = matmul(U_sp, Tg)
+
+    ! core density: dD_c = U [Tg, P_c] U^+, nonzero only for core / non-core rotations
+    C1(:,:) = CZ
+    core_blk = .false.
+    do j=1,nsp
+      do i=1,nsp
+        if ((i <= ncore_sp) .neqv. (j <= ncore_sp)) then
+          if (j <= ncore_sp) then
+            C1(i, j) = Tg(i, j)
+          else
+            C1(i, j) = -Tg(i, j)
+          end if
+          if (abs(Tg(i, j)) > Zero) core_blk = .true.
+        end if
+      end do
+    end do
+    dFc0(:,:) = matmul(Fc0, Tg) - matmul(Tg, Fc0)
+    if (core_blk) then
+      tmp(:,:) = matmul(C1, conjg(transpose(U_sp)))
+      Dm(:,:) = matmul(U_sp, tmp)
+      call kr_jk_ref(mk, nsp, eri_mo, eri_x, Dm, Gm)
+      tmp(:,:) = matmul(Gm, U_sp)
+      dFc0(:,:) = dFc0(:,:) + matmul(conjg(transpose(U_sp)), tmp)
+    end if
+    dFcH(:,:) = Half * (dFc0(:,:) + conjg(transpose(dFc0(:,:))))
+    dhs(:,:) = matmul(hsp, Tg) - matmul(Tg, hsp)
+    de_core = Zero
+    do i=1,ncore_sp
+      de_core = de_core + Half * real(dhs(i, i) + dFcH(i, i), kind=wp)
+    end do
+
+    ! active integrals: d(tX|vw) = (dN)^T (eri M) + N^T (eri dM)
+    call kr_pairdens(dU, U_sp, .true., dMc)
+    call kr_eri_times(dMc, dJE)
+    call kr_pairdens_tX(dU, U_sp, .true., dNc)
+    call zgemm_('T', 'N', ntX, na2, mk2, CO, dNc, mk2, JE, mk2, CZ, dtXvw, ntX)
+    call zgemm_('T', 'N', ntX, na2, mk2, CO, Nc, mk2, dJE, mk2, CO, dtXvw, ntX)
+    do w=1,nact_sp
+      do v=1,nact_sp
+        do u=1,nact_sp
+          do t=1,nact_sp
+            deact(t, u, v, w) = dtXvw(t + (act_off+u-1)*nact_sp, v + (w-1)*nact_sp)
+          end do
+        end do
+      end do
+    end do
+    ! the CI Hamiltonian is linear in (E_core, h_eff, active integrals)
+    call build_gas_hci_kr(ndet, dets, nact_sp, nact_el, de_core, dFcH(act_off+1:act_off+nact_sp, act_off+1:act_off+nact_sp), &
+                          deact, dH)
+    if (mode == 2) then
+      dH_gen(:, :, nu) = dH(:,:)
+      cycle
+    end if
+
+    ! CI response of the averaged roots
+    call zgemm_('N', 'N', ndet, nRoots, ndet, CO, dH, ndet, Csa, ndet, CZ, dc, ndet)
+    call zgemm_('C', 'N', ndet, nRoots, ndet, CO, ci_vecs, ndet, dc, ndet, CZ, Y, ndet)
+    dE_hf = Zero
+    do k=1,nRoots
+      i = iRoot_idx(k)
+      dE_hf = dE_hf + weights(k) * real(Y(i, k), kind=wp)
+    end do
+    chk_err = max(chk_err, abs(dE_hf - g_chk(nu)))
+    dc(:,:) = CZ
+    do k=1,nRoots
+      i = iRoot_idx(k)
+      do j=1,ndet
+        dEij = root_ene(i) - root_ene(j)
+        if (abs(dEij) > tol_deg) then
+          dc(:, k) = dc(:, k) + ci_vecs(:, j) * (Y(j, k) / dEij)
+        else if (j /= i) then
+          ! a degenerate root: harmless if it is averaged with the same weight
+          r = 0
+          do p=1,nRoots
+            if (iRoot_idx(p) == j) r = p
+          end do
+          if (r == 0) then
+            deg_cpl = max(deg_cpl, abs(Y(j, k)))
+          else if (abs(weights(r) - weights(k)) > 1.0e-12_wp) then
+            deg_cpl = max(deg_cpl, abs(Y(j, k)))
+          end if
+        end if
+      end do
+    end do
+    bra2(:, 1:nRoots) = dc(:,:)
+    bra2(:, nRoots+1:2*nRoots) = Csa(:,:)
+    ket2(:, 1:nRoots) = Csa(:,:)
+    ket2(:, nRoots+1:2*nRoots) = dc(:,:)
+    call kr_bk_rdm12(ndet, dets, nact_sp, 2_iwp*nRoots, w2, bra2, ket2, dgam, dGam2)
+    dgam(:,:) = Half * (dgam(:,:) + conjg(transpose(dgam(:,:))))
+
+    ! active density and Fock matrix: dD_a = U ([Tg, P~] + dP~) U^+
+    C1(:,:) = matmul(Tg, Ptil) - matmul(Ptil, Tg)
+    do u=1,nact_sp
+      do t=1,nact_sp
+        C1(act_off+u, act_off+t) = C1(act_off+u, act_off+t) + dgam(t, u)
+      end do
+    end do
+    tmp(:,:) = matmul(C1, conjg(transpose(U_sp)))
+    Dm(:,:) = matmul(U_sp, tmp)
+    call kr_jk_ref(mk, nsp, eri_mo, eri_x, Dm, Gm)
+    tmp(:,:) = matmul(Gm, U_sp)
+    dFa0(:,:) = matmul(Fa0, Tg) - matmul(Tg, Fa0) + matmul(conjg(transpose(U_sp)), tmp)
+    dFt(:,:) = Half * ((dFc0(:,:) + dFa0(:,:)) + conjg(transpose(dFc0(:,:) + dFa0(:,:))))
+
+    ! generalized Fock matrix (build_generalized_fock_kr) and the gradient
+    dW(:,:) = CZ
+    do i=1,ncore_sp
+      do X=1,nsp
+        dW(X, i) = dFt(i, X)
+      end do
+    end do
+    do u=1,nact_sp
+      do X=1,nsp
+        csum = CZ
+        do t=1,nact_sp
+          csum = csum + dFcH(act_off+t, X) * gam(t, u) + FcH(act_off+t, X) * dgam(t, u)
+        end do
+        do w=1,nact_sp
+          do v=1,nact_sp
+            j = v + (w-1)*nact_sp
+            do t=1,nact_sp
+              i = t + (X-1)*nact_sp
+              csum = csum + dtXvw(i, j) * Gam2(t, u, v, w) + tXvw(i, j) * dGam2(t, u, v, w)
+            end do
+          end do
+        end do
+        dW(X, act_off+u) = csum
+      end do
+    end do
+    call pack_grad_vec_kr(nsp, is_ku, nPairs, pair_pq, nRot, dW, Jac(:, nu))
+  end do
+
+  if (mode == 1) then
+    Hess(1:nRot, 1:nRot) = Half * (Jac(:,:) + transpose(Jac(:,:)))
+    call mma_deallocate(dW)
+    call mma_deallocate(dFt)
+    call mma_deallocate(dFa0)
+    call mma_deallocate(dGam2)
+    call mma_deallocate(dgam)
+    call mma_deallocate(w2)
+    call mma_deallocate(ket2)
+    call mma_deallocate(bra2)
+    call mma_deallocate(dc)
+    call mma_deallocate(Y)
+    call mma_deallocate(Jac)
+    call mma_deallocate(Ptil)
+    call mma_deallocate(Fa0)
+    call mma_deallocate(Gam2)
+    call mma_deallocate(gam)
+    call mma_deallocate(Csa)
+  end if
+  call mma_deallocate(dH)
+  call mma_deallocate(deact)
+  call mma_deallocate(dtXvw)
+  call mma_deallocate(dNc)
+  call mma_deallocate(dJE)
+  call mma_deallocate(dMc)
+  call mma_deallocate(dhs)
+  call mma_deallocate(dFcH)
+  call mma_deallocate(dFc0)
+  call mma_deallocate(C1)
+  call mma_deallocate(dU)
+  call mma_deallocate(Tg)
+  call mma_deallocate(xvec)
+  call mma_deallocate(J_ri)
+  call mma_deallocate(M_ri)
+  call mma_deallocate(tXvw)
+  call mma_deallocate(Nc)
+  call mma_deallocate(JE)
+  call mma_deallocate(Mc)
+  call mma_deallocate(tmp)
+  call mma_deallocate(hsp)
+  call mma_deallocate(FcH)
+  call mma_deallocate(Fc0)
+  call mma_deallocate(Fcref)
+  call mma_deallocate(Gm)
+  call mma_deallocate(Dm)
+  call mma_deallocate(eri_x)
+
+contains
+
+  subroutine kr_pairdens(A, B, deriv, Mout)
+    ! Mout(pq, vw) = sum_s conjg(A(2(p-1)+s, act+v)) B(2(q-1)+s, act+w); with deriv (A = dU, B = U)
+    ! the term conjg(B(.., act+v)) A(.., act+w) is added, which gives the derivative of the pair density
+    complex(kind=wp), intent(in) :: A(nsp, nsp), B(nsp, nsp)
+    logical(kind=iwp), intent(in) :: deriv
+    complex(kind=wp), intent(out) :: Mout(mk2, na2)
+    integer(kind=iwp) :: pp, qq, vv, ww
+    logical(kind=iwp) :: same
+    same = .not. deriv
+    do ww=1,nact_sp
+      do vv=1,nact_sp
+        do qq=1,mk
+          do pp=1,mk
+            Mout(pp + (qq-1)*mk, vv + (ww-1)*nact_sp) = conjg(A(2*pp-1, act_off+vv)) * B(2*qq-1, act_off+ww) &
+                                                     + conjg(A(2*pp,   act_off+vv)) * B(2*qq,   act_off+ww)
+            if (.not. same) Mout(pp + (qq-1)*mk, vv + (ww-1)*nact_sp) = Mout(pp + (qq-1)*mk, vv + (ww-1)*nact_sp) &
+                                                     + conjg(B(2*pp-1, act_off+vv)) * A(2*qq-1, act_off+ww) &
+                                                     + conjg(B(2*pp,   act_off+vv)) * A(2*qq,   act_off+ww)
+          end do
+        end do
+      end do
+    end do
+  end subroutine kr_pairdens
+
+  subroutine kr_pairdens_tX(A, B, deriv, Nout)
+    ! Nout(pq, tX) as Mout of kr_pairdens, for an active index t and a general spinor X
+    complex(kind=wp), intent(in) :: A(nsp, nsp), B(nsp, nsp)
+    logical(kind=iwp), intent(in) :: deriv
+    complex(kind=wp), intent(out) :: Nout(mk2, ntX)
+    integer(kind=iwp) :: pp, qq, tt, xx
+    logical(kind=iwp) :: same
+    same = .not. deriv
+    do xx=1,nsp
+      do tt=1,nact_sp
+        do qq=1,mk
+          do pp=1,mk
+            Nout(pp + (qq-1)*mk, tt + (xx-1)*nact_sp) = conjg(A(2*pp-1, act_off+tt)) * B(2*qq-1, xx) &
+                                                     + conjg(A(2*pp,   act_off+tt)) * B(2*qq,   xx)
+            if (.not. same) Nout(pp + (qq-1)*mk, tt + (xx-1)*nact_sp) = Nout(pp + (qq-1)*mk, tt + (xx-1)*nact_sp) &
+                                                     + conjg(B(2*pp-1, act_off+tt)) * A(2*qq-1, xx) &
+                                                     + conjg(B(2*pp,   act_off+tt)) * A(2*qq,   xx)
+          end do
+        end do
+      end do
+    end do
+  end subroutine kr_pairdens_tX
+
+  subroutine kr_eri_times(Min, Jout)
+    ! Jout(pq, vw) = sum_rs (pq|rs) Min(rs, vw) (real integrals, complex densities)
+    complex(kind=wp), intent(in) :: Min(mk2, na2)
+    complex(kind=wp), intent(out) :: Jout(mk2, na2)
+    integer(kind=iwp) :: kk, ll
+    do ll=1,na2
+      do kk=1,mk2
+        M_ri(kk, 2*ll-1) = real(Min(kk, ll), kind=wp)
+        M_ri(kk, 2*ll)   = aimag(Min(kk, ll))
+      end do
+    end do
+    call dgemm_('N', 'N', mk2, 2_iwp*na2, mk2, One, eri_mo, mk2, M_ri, mk2, Zero, J_ri, mk2)
+    do ll=1,na2
+      do kk=1,mk2
+        Jout(kk, ll) = cmplx(J_ri(kk, 2*ll-1), J_ri(kk, 2*ll), kind=wp)
+      end do
+    end do
+  end subroutine kr_eri_times
+
+end subroutine kr_lin_derivs
+
+subroutine kr_tr_step(n, h, Vh, g, delta, s, lam)
+  ! Trust-region step for the quadratic model m(s) = g.s + 1/2 s.H.s, ||s|| <= delta, from the
+  ! eigen-decomposition H = Vh diag(h) Vh^T, solved exactly in the eigenbasis (More and Sorensen):
+  ! s = -(H + lam)^-1 g with lam >= max(0, -h_min) and lam (delta - ||s||) = 0. Only the eigenvectors
+  ! along which g has a component are used (kr_step_modes): the step keeps the symmetry of g, and
+  ! negative curvature orthogonal to g (a direction that breaks a symmetry of the orbitals) is not
+  ! followed, so there is no hard case.
+  integer(kind=iwp), intent(in) :: n
+  real(kind=wp), intent(in) :: h(n), Vh(n, n), g(n), delta
+  real(kind=wp), intent(out) :: s(n), lam
+  real(kind=wp), allocatable :: gt(:), st(:)
+  logical(kind=iwp), allocatable :: act(:)
+  real(kind=wp) :: lam_lo, lam_hi, phi, dphi, snrm, hmin, lam_new
+  integer(kind=iwp) :: it
+
+  call mma_allocate(gt, n, Label='kr_trg')
+  call mma_allocate(st, n, Label='kr_trs')
+  call mma_allocate(act, n, Label='kr_tra')
+  gt(:) = matmul(g, Vh)
+  call kr_step_modes(n, h, gt, act)
+  lam = Zero
+  st(:) = Zero
+  if (any(act)) then
+    hmin = minval(h, mask=act)
+    if (hmin > Zero) then
+      where (act) st = -gt / h
+    end if
+    snrm = sqrt(sum(st(:)**2))
+    if ((hmin <= Zero) .or. (snrm > delta)) then
+      ! boundary solution ||s(lam)|| = delta with lam > max(0, -hmin): every mode used has a component
+      ! of g, so ||s(lam)|| grows without bound for lam -> -hmin when hmin < 0, and a solution exists
+      lam_lo = max(Zero, -hmin)
+      lam_hi = lam_lo + sqrt(sum(gt(:)**2, mask=act)) / delta + abs(hmin) + 1.0e-12_wp
+      lam = lam_hi
+      do it=1,200
+        phi = sum((gt(:) / (h(:) + lam))**2, mask=act)
+        dphi = -Two * sum(gt(:)**2 / (h(:) + lam)**3, mask=act)
+        snrm = sqrt(phi)
+        if (abs(snrm - delta) <= 1.0e-12_wp * delta) exit
+        if (snrm > delta) then
+          lam_lo = lam
+        else
+          lam_hi = lam
+        end if
+        ! Newton on 1/||s|| - 1/delta, safeguarded by bisection
+        lam_new = lam - (One / snrm - One / delta) / (-Half * dphi / snrm**3)
+        if ((lam_new <= lam_lo) .or. (lam_new >= lam_hi)) lam_new = Half * (lam_lo + lam_hi)
+        lam = lam_new
+      end do
+      st(:) = Zero
+      where (act) st = -gt / (h + lam)
+    end if
+  end if
+  s(:) = matmul(Vh, st)
+  call mma_deallocate(act)
+  call mma_deallocate(st)
+  call mma_deallocate(gt)
+end subroutine kr_tr_step
+
+subroutine kr_step_modes(n, h, gt, act)
+  ! The eigenvectors of the Hessian that the second-order steps use (gt = components of the gradient
+  ! along them): eigenvalues larger than 1e-10 in magnitude (smaller ones are flat to the precision of
+  ! the Hessian, e.g. rotations that are redundant but kept), a gradient component above its noise,
+  ! |v.g| > max(1e-10 |g|, 1e-12), and, for negative curvature, a substantial one, |v.g| > 1e-4 |g|.
+  ! Along a direction of negative curvature a spurious small component of g (numerical noise along a
+  ! direction that breaks a symmetry of the orbitals) would otherwise set the shift of the
+  ! trust-region step and draw the whole step along that direction; along positive curvature such a
+  ! component is harmless (the Newton step removes it).
+  integer(kind=iwp), intent(in) :: n
+  real(kind=wp), intent(in) :: h(n), gt(n)
+  logical(kind=iwp), intent(out) :: act(n)
+  real(kind=wp), parameter :: h_null = 1.0e-10_wp, g_rel = 1.0e-10_wp, g_abs = 1.0e-12_wp, g_neg = 1.0e-4_wp
+  real(kind=wp) :: gnrm
+  gnrm = sqrt(sum(gt(:)**2))
+  act(:) = (abs(h(:)) > h_null) .and. (abs(gt(:)) > max(g_rel * gnrm, g_abs))
+  where (h(:) < Zero) act = act .and. (abs(gt(:)) > g_neg * gnrm)
+end subroutine kr_step_modes
+
+subroutine kr_newton_step(n, h, Vh, g, s, hmin_r, n_used)
+  ! Newton step from the eigen-decomposition of the Hessian, s = -sum_k (v_k.g)/h~_k v_k, with
+  ! h~ = h for h > 0 and h~ = max(|h|, 1e-3) for h < 0: a descent step, damped along directions of
+  ! negative curvature (as the level-shifted Newton-Raphson step of the earlier version). As in
+  ! kr_tr_step only the eigenvectors selected by kr_step_modes are used; n_used is their number and
+  ! hmin_r the lowest eigenvalue among them.
+  integer(kind=iwp), intent(in) :: n
+  real(kind=wp), intent(in) :: h(n), Vh(n, n), g(n)
+  real(kind=wp), intent(out) :: s(n), hmin_r
+  integer(kind=iwp), intent(out) :: n_used
+  real(kind=wp), parameter :: h_neg = 1.0e-3_wp
+  real(kind=wp), allocatable :: gt(:)
+  logical(kind=iwp), allocatable :: act(:)
+  integer(kind=iwp) :: k
+  call mma_allocate(gt, n, Label='kr_nwg')
+  call mma_allocate(act, n, Label='kr_nwa')
+  gt(:) = matmul(g, Vh)
+  call kr_step_modes(n, h, gt, act)
+  hmin_r = huge(One)
+  n_used = 0
+  do k=1,n
+    if (act(k)) then
+      n_used = n_used + 1
+      hmin_r = min(hmin_r, h(k))
+      if (h(k) > Zero) then
+        gt(k) = -gt(k) / h(k)
+      else
+        gt(k) = -gt(k) / max(abs(h(k)), h_neg)
+      end if
+    else
+      gt(k) = Zero
+    end if
+  end do
+  s(:) = matmul(Vh, gt)
+  call mma_deallocate(act)
+  call mma_deallocate(gt)
+end subroutine kr_newton_step
+
+pure function kr_split_degenerate(ndet, nRoots, iRoot_idx, ene) result(split)
+  ! True if an averaged root and a root that is not averaged are degenerate (|dE| <= 1e-8 hartree)
+  integer(kind=iwp), intent(in) :: ndet, nRoots, iRoot_idx(nRoots)
+  real(kind=wp), intent(in) :: ene(ndet)
+  logical(kind=iwp) :: split
+  integer(kind=iwp) :: j, k
+  split = .false.
+  do j=1,ndet
+    if (any(iRoot_idx(1:nRoots) == j)) cycle
+    do k=1,nRoots
+      if (abs(ene(iRoot_idx(k)) - ene(j)) <= 1.0e-8_wp) then
+        split = .true.
+        return
+      end if
+    end do
+  end do
+end function kr_split_degenerate
+
+subroutine kr_follow_roots(ndet, nRoots, weights, ci_old, ci_new, iRoot_idx, changed)
+  ! State following. ci_old(:, k) are the averaged CI vectors of the last accepted point, ci_new all
+  ! eigenvectors at the new point. Returns in iRoot_idx the new eigenvectors that continue the averaged
+  ! states (largest overlaps), and changed = .true. when that set differs from the current one, i.e.
+  ! when an averaged root crossed a root that is not averaged. Overlaps are taken on the subspace of
+  ! the averaged states for equal weights, which makes them independent of the basis chosen inside
+  ! degenerate multiplets; with different weights each state is assigned greedily by overlap.
+  integer(kind=iwp), intent(in) :: ndet, nRoots
+  real(kind=wp), intent(in) :: weights(nRoots)
+  complex(kind=wp), intent(in) :: ci_old(ndet, nRoots), ci_new(ndet, ndet)
+  integer(kind=iwp), intent(inout) :: iRoot_idx(nRoots)
+  logical(kind=iwp), intent(out) :: changed
+  real(kind=wp), allocatable :: ov(:,:), pj(:)
+  integer(kind=iwp), allocatable :: new_idx(:)
+  logical(kind=iwp), allocatable :: used_j(:), used_k(:)
+  integer(kind=iwp) :: j, k, m, jbest, kbest
+  real(kind=wp) :: best
+  logical(kind=iwp) :: eqw
+
+  changed = .false.
+  if (nRoots >= ndet) return
+  call mma_allocate(ov, ndet, nRoots, Label='kr_fov')
+  call mma_allocate(pj, ndet, Label='kr_fpj')
+  call mma_allocate(new_idx, nRoots, Label='kr_fni')
+  call mma_allocate(used_j, ndet, Label='kr_fuj')
+  call mma_allocate(used_k, nRoots, Label='kr_fuk')
+  do k=1,nRoots
+    do j=1,ndet
+      ov(j, k) = abs(dot_product(ci_new(:, j), ci_old(:, k)))**2
+    end do
+  end do
+  eqw = (maxval(weights(1:nRoots)) - minval(weights(1:nRoots))) <= 1.0e-12_wp
+  used_j(:) = .false.
+  used_k(:) = .false.
+  if (eqw) then
+    pj(:) = sum(ov(:,:), dim=2)
+    do m=1,nRoots
+      best = -One
+      jbest = 0
+      do j=1,ndet
+        if ((.not. used_j(j)) .and. (pj(j) > best)) then
+          best = pj(j)
+          jbest = j
+        end if
+      end do
+      used_j(jbest) = .true.
+    end do
+    m = 0
+    do j=1,ndet
+      if (used_j(j)) then
+        m = m + 1
+        new_idx(m) = j
+      end if
+    end do
+  else
+    do m=1,nRoots
+      best = -One
+      jbest = 0
+      kbest = 0
+      do k=1,nRoots
+        if (used_k(k)) cycle
+        do j=1,ndet
+          if (used_j(j)) cycle
+          if (ov(j, k) > best) then
+            best = ov(j, k)
+            jbest = j
+            kbest = k
+          end if
+        end do
+      end do
+      used_j(jbest) = .true.
+      used_k(kbest) = .true.
+      new_idx(kbest) = jbest
+    end do
+  end if
+  do k=1,nRoots
+    if (.not. any(iRoot_idx(1:nRoots) == new_idx(k))) changed = .true.
+  end do
+  if (.not. eqw) then
+    do k=1,nRoots
+      if (iRoot_idx(k) /= new_idx(k)) changed = .true.
+    end do
+  end if
+  if (changed) iRoot_idx(1:nRoots) = new_idx(1:nRoots)
+  call mma_deallocate(used_k)
+  call mma_deallocate(used_j)
+  call mma_deallocate(new_idx)
+  call mma_deallocate(pj)
+  call mma_deallocate(ov)
+end subroutine kr_follow_roots
+
 
 subroutine kr_input_error(kword, msg)
   ! Error in the KR-SA-GASSCF input: report it and stop with _RC_INPUT_ERROR_
