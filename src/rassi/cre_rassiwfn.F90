@@ -17,24 +17,27 @@ subroutine cre_rassiwfn()
 use Index_Functions, only: nTri_Elem
 use kVectors, only: nk_Vector
 use rassi_global_arrays, only: JBNUM, LROOT
-use RASSIWfn, only: wfn_cmo, wfn_cmo_or, wfn_detcoeff, wfn_detcoeff_or, wfn_detocc, wfn_detocc_or, wfn_h_hfc_rms, wfn_overlap, &
-                    wfn_sfs_amfi, wfn_sfs_angmom, wfn_sfs_coef, wfn_sfs_edipmom, wfn_sfs_energy, wfn_sfs_tdm, wfn_sfs_tm, &
-                    wfn_sfs_tsdm, wfn_sfs_wetdm, wfn_sos_angmomi, wfn_sos_angmomr, wfn_sos_coefi, wfn_sos_coefr, wfn_sos_dys, &
-                    wfn_sos_edipmomi, wfn_sos_edipmomr, wfn_sos_energy, wfn_sos_hsoi, wfn_sos_hsor, wfn_sos_spini, wfn_sos_spinr, &
-                    wfn_sos_tm, wfn_sos_vsoi, wfn_sos_vsor
-use mh5, only: mh5_create_dset_real, mh5_create_dset_str, mh5_create_file, mh5_init_attr
-use Cntrl, only: CIH5, DO_TMOM, DYSO, IFSO, IFSO, IRREP, MLTPLT, NDET, NJOB, NQUAD, NSTATE, RhoDyn
+use RASSIWfn, only: wfn_cmo, wfn_cmo_or, wfn_detcoeff, wfn_detcoeff_or, wfn_detocc, wfn_detocc_or, wfn_h_hfc_rms, wfn_mclr_rlx, &
+                    wfn_overlap, wfn_ref_cmo, wfn_sfs_amfi, wfn_sfs_angmom, wfn_sfs_coef, wfn_sfs_edipmom, wfn_sfs_energy, &
+                    wfn_sfs_tdm, wfn_sfs_tm, wfn_sfs_tsdm, wfn_sfs_veldip, wfn_sfs_wetdm, wfn_sos_angmomi, wfn_sos_angmomr, &
+                    wfn_sos_coefi, wfn_sos_coefr, wfn_sos_dys, wfn_sos_edipmomi, wfn_sos_edipmomr, wfn_sos_energy, wfn_sos_hsoi, &
+                    wfn_sos_hsor, wfn_sos_spini, wfn_sos_spinr, wfn_sos_tm, wfn_sos_vsoi, wfn_sos_vsor
+use mh5, only: mh5_close_file, mh5_create_dset_real, mh5_create_dset_str, mh5_create_file, mh5_fetch_dset, mh5_init_attr, &
+               mh5_is_hdf5, mh5_open_file_r, mh5_put_dset
+use Cntrl, only: CIH5, DO_TMOM, DYSO, IDCMO, IFSO, IRREP, ISTAT, iTOC15, JBNAME, LuIph, MLTPLT, NDET, NJOB, NQUAD, NSTATE, RhoDyn
 use Symmetry_Info, only: nIrrep
 use rassi_data, only: NASHT, NBASF, NCMO
 #ifdef _DMRG_
 use rasscf_global, only: doDMRG
 #endif
 use stdalloc, only: mma_allocate, mma_deallocate
-use Definitions, only: iwp
+use Definitions, only: wp, iwp
 
 implicit none
-integer(kind=iwp) :: ISTATE, nbast, nData, ndetmax, nIJ, NSS, wfn_fileid
-integer(kind=iwp), allocatable :: state_irreps(:), state_mult(:)
+integer(kind=iwp) :: iad, idisk, iRlx, iRootJob, ISTATE, job, nbast, nData, ndetmax, nIJ, nRlx, NSS, refwfn_id, wfn_fileid
+logical(kind=iwp) :: found_rlx
+integer(kind=iwp), allocatable :: has_rlx(:), rlx_meta(:,:), state_irreps(:), state_mult(:)
+real(kind=wp), allocatable :: ref_cmo(:), rlx_dao(:,:), sfs_rlx(:,:)
 
 nbast = sum(nbasf(1:nIrrep)**2)
 ndetmax = maxval(ndet)
@@ -106,6 +109,72 @@ wfn_sfs_edipmom = mh5_create_dset_real(wfn_fileid,'SFS_EDIPMOM',3,[NSTATE,NSTATE
 call mh5_init_attr(wfn_sfs_edipmom,'DESCRIPTION', &
                    'Electric dipole momentum components between the spin-free states stored as <SFS1|ED(x,y,z)|SFS2> in '// &
                    '[3,NSTATE,NSTATE]')
+
+wfn_sfs_veldip = mh5_create_dset_real(wfn_fileid,'SFS_VELDIPMOM',3,[NSTATE,NSTATE,3])
+call mh5_init_attr(wfn_sfs_veldip,'DESCRIPTION', &
+                   'Velocity dipole components between the spin-free states stored as <SFS1|VEL(x,y,z)|SFS2> in '// &
+                   '[3,NSTATE,NSTATE]')
+
+! Reference full orthonormal MO coefficients from JBNAME(1) for PGA-WFX-2.0 export
+wfn_ref_cmo = mh5_create_dset_real(wfn_fileid,'REF_MO_VECTORS',1,[NBAST])
+call mh5_init_attr(wfn_ref_cmo,'DESCRIPTION', &
+                   'Full orthonormal reference MO coefficients from JOB001 arranged as blocks of size [NBAS(i)**2]')
+call mma_allocate(ref_cmo,NBAST,Label='ref_cmo')
+ref_cmo(:) = 0.0_wp
+if (NJOB >= 1) then
+  if (mh5_is_hdf5(JBNAME(1))) then
+    refwfn_id = mh5_open_file_r(JBNAME(1))
+    call mh5_fetch_dset(refwfn_id,'MO_VECTORS',ref_cmo)
+    call mh5_close_file(refwfn_id)
+  else
+    call DANAME(LuIph,JBNAME(1))
+    iad = 0
+    call IDAFILE(LuIph,2,iTOC15,30,iad)
+    idisk = IDCMO(1)
+    call DDAFILE(LuIph,2,ref_cmo,NBAST,idisk)
+    call DACLOS(LuIph)
+  end if
+end if
+call mh5_put_dset(wfn_ref_cmo,ref_cmo)
+call mma_deallocate(ref_cmo)
+
+! Optional MCLR Z-vector relaxed 1-RDMs accumulated on RunFile
+call Qpg_iScalar('MCLR_NRLX',found_rlx)
+if (found_rlx) then
+  call Get_iScalar('MCLR_NRLX',nRlx)
+  if (nRlx > 0) then
+    call mma_allocate(rlx_meta,3,nRlx,Label='rlx_meta')
+    call mma_allocate(rlx_dao,NBAST,nRlx,Label='rlx_dao')
+    call mma_allocate(has_rlx,NSTATE,Label='has_rlx')
+    call mma_allocate(sfs_rlx,NBAST,NSTATE,Label='sfs_rlx')
+    call Get_iArray('MCLR_RLX_META',rlx_meta,3*nRlx)
+    call Get_dArray('MCLR_RLX_DAO',rlx_dao,NBAST*nRlx)
+    has_rlx(:) = 0
+    sfs_rlx(:,:) = 0.0_wp
+    do istate=1,nstate
+      job = JBNUM(istate)
+      iRootJob = LROOT(istate)
+      if (iRootJob <= 0) iRootJob = istate-ISTAT(job)+1
+      do iRlx=1,nRlx
+        if ((rlx_meta(1,iRlx) == MLTPLT(job)) .and. (rlx_meta(2,iRlx) == IRREP(job)) .and. &
+            (rlx_meta(3,iRlx) == iRootJob)) then
+          has_rlx(istate) = 1
+          sfs_rlx(:,istate) = rlx_dao(:,iRlx)
+          exit
+        end if
+      end do
+    end do
+    call mh5_init_attr(wfn_fileid,'SFS_MCLR_HAS_RLX',1,[NSTATE],has_rlx)
+    wfn_mclr_rlx = mh5_create_dset_real(wfn_fileid,'SFS_MCLR_RELAXED_DENSITIES',2,[NBAST,NSTATE])
+    call mh5_init_attr(wfn_mclr_rlx,'DESCRIPTION', &
+                       'MCLR Z-vector relaxed square AO 1-RDMs per SF state, size [NSTATE,NBAST]')
+    call mh5_put_dset(wfn_mclr_rlx,sfs_rlx)
+    call mma_deallocate(rlx_meta)
+    call mma_deallocate(rlx_dao)
+    call mma_deallocate(has_rlx)
+    call mma_deallocate(sfs_rlx)
+  end if
+end if
 
 wfn_sfs_amfi = mh5_create_dset_real(wfn_fileid,'SFS_AMFIINT',3,[NSTATE,NSTATE,3])
 call mh5_init_attr(wfn_sfs_amfi,'DESCRIPTION', &

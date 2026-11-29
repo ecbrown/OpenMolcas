@@ -22,6 +22,10 @@ use PCM_grad, only: DSCFAO, DSSAO, PCM_grad_D2v, PCMSCFAO, PCMSCFMO
 use rctfld_module, only: lRF
 use ISRotation, only: ISR_final2
 use dmrginfo, only: DoDMRG, LRRAS2, RGRAS2
+#ifdef _HDF5_
+use mh5, only: mh5_close_dset, mh5_close_file, mh5_create_dset_int, mh5_create_dset_real, mh5_create_file, mh5_init_attr, &
+               mh5_put_dset
+#endif
 use stdalloc, only: mma_allocate, mma_deallocate, mma_maxDBLE
 use Constants, only: Zero, One, Two, Half, Quart
 use Definitions, only: wp, iwp
@@ -30,15 +34,20 @@ implicit none
 integer(kind=iwp), parameter :: iState_CI = 1
 integer(kind=iwp), intent(in) :: iKapDisp(nDisp), iCiDisp(nDisp)
 integer(kind=iwp) :: i, iA, iAA, iBas, iDisk, idum(7,8), ii, iikl, ij, ij1, ij2, ijkl, ijlk, iLen, iMax, iOff, ipCIP, iR, iS, &
-                     iSym, j, jA, jAA, jDisk, ji2, jikl, jilk, k, kl, kl1, kl2, klRow, l, lk2, LuDens, LuTmp, nBas_Tot, nBasI, &
-                     nBuf, nDim, nDLMO, nG1, nG2, nLCMO, nNac, nPLMO, nTot1
-real(kind=wp) :: DM(3), rdum(1), Val
-logical(kind=iwp) :: CI, Is_Roots_Set
+                     iSlot, iSym, j, jA, jAA, jDisk, ji2, jikl, jilk, k, kl, kl1, kl2, klRow, l, lk2, LuDens, LuTmp, mclr_mult, &
+                     mclr_sym, nBas_Tot, nBasI, nBuf, nDim, nDLMO, nG1, nG2, nLCMO, nNac, nPLMO, nRlx, nRlxNew, nTot1
+#ifdef _HDF5_
+integer(kind=iwp) :: dset_id, mclr_h5id
+#endif
+real(kind=wp) :: DM(3), rdum(1), rSumRlx, Val
+logical(kind=iwp) :: CI, FoundRlx, Is_Roots_Set
 character(len=80) :: Note
 character(len=16) :: mstate
 character(len=8) :: Method
-real(kind=wp), allocatable :: CMON(:), Conn(:), D1(:), D_CI(:), D_K(:), DAO(:), DMs(:,:), DTmp(:), G1m(:), G1q(:), K1(:), K2(:), &
-                              OCCU(:), P1(:), P_CI(:), Temp(:), Tmp(:), tmpDe(:,:), tmpDeM(:,:), tmpP(:), tmpPM(:,:,:,:)
+integer(kind=iwp), allocatable :: RlxMeta(:,:), RlxMetaNew(:,:)
+real(kind=wp), allocatable :: CMON(:), Conn(:), D1(:), D_CI(:), D_K(:), DAO(:), DAO_rlx(:), DMs(:,:), DTmp(:), G1m(:), G1q(:), &
+                              K1(:), K2(:), OCCU(:), P1(:), P_CI(:), RlxDAO(:,:), RlxDAONew(:,:), RlxDip(:,:), RlxDipNew(:,:), &
+                              RlxDMO(:,:), RlxDMONew(:,:), Temp(:), Tmp(:), tmpDe(:,:), tmpDeM(:,:), tmpP(:), tmpPM(:,:,:,:)
 integer(kind=iwp), external :: IsFreeUnit
 
 !                                                                      *
@@ -569,18 +578,126 @@ else
   nRoots = 1
   if (Is_Roots_Set) call Get_iScalar('Number of roots',nRoots)
 
+  call Get_dArray('Dipole Moment',DM,3)
   if (nRoots /= 1) then
     !write(u6,*) 'iR=',iR
     call mma_allocate(DMs,3,nROOTS,Label='DMs')
     call Get_dArray('Last Dipole Moments',DMs,3*nRoots)
     !call RecPrt('Last Dipole Moments',' ',DMS,3,nRoots)
-    call Get_dArray('Dipole Moment',DM,3)
     !call RecPrt('Dipole Moment',' ',DM,1,3)
     DMs(:,iR) = DM(:)
     !call RecPrt('Last Dipole Moments',' ',DMs,3,nRoots)
     call Put_dArray('Last Dipole Moments',DMs,3*nRoots)
     call mma_deallocate(DMs)
   end if
+
+  ! Store Z-vector relaxed square AO & MO 1-RDMs for PGA-WFX-2.0 export
+  call mma_allocate(DAO_rlx,nLCMO,Label='DAO_rlx')
+  DAO_rlx(:) = Zero
+  iOff = 0
+  j = 0
+  do is=1,nSym
+    iBas = nBas(is)
+    if (iBas > 0) then
+      do i=1,iBas
+        do k=1,iBas
+          rSumRlx = Zero
+          do l=1,iBas
+            rSumRlx = rSumRlx+OCCU(j+l)*CMON(iOff+(l-1)*iBas+i)*CMON(iOff+(l-1)*iBas+k)
+          end do
+          DAO_rlx(iOff+(k-1)*iBas+i) = rSumRlx
+        end do
+      end do
+      iOff = iOff+iBas*iBas
+      j = j+iBas
+    end if
+  end do
+
+  mclr_mult = CI_Lib_Space(iState_CI)%iSpin
+  mclr_sym = CI_Lib_Space(iState_CI)%STSym
+  call Qpg_iScalar('MCLR_NRLX',FoundRlx)
+  nRlx = 0
+  if (FoundRlx) call Get_iScalar('MCLR_NRLX',nRlx)
+  iSlot = 0
+  if (nRlx > 0) then
+    call mma_allocate(RlxMeta,3,nRlx,Label='RlxMeta')
+    call mma_allocate(RlxDAO,nLCMO,nRlx,Label='RlxDAO')
+    call mma_allocate(RlxDMO,nDens,nRlx,Label='RlxDMO')
+    call mma_allocate(RlxDip,3,nRlx,Label='RlxDip')
+    call Get_iArray('MCLR_RLX_META',RlxMeta,3*nRlx)
+    call Get_dArray('MCLR_RLX_DAO',RlxDAO,nLCMO*nRlx)
+    call Get_dArray('MCLR_RLX_DMO',RlxDMO,nDens*nRlx)
+    call Get_dArray('MCLR_RLX_DIP',RlxDip,3*nRlx)
+    do i=1,nRlx
+      if ((RlxMeta(1,i) == mclr_mult) .and. (RlxMeta(2,i) == mclr_sym) .and. (RlxMeta(3,i) == iR)) then
+        iSlot = i
+        exit
+      end if
+    end do
+  end if
+  if (iSlot > 0) then
+    nRlxNew = nRlx
+    call mma_allocate(RlxMetaNew,3,nRlxNew,Label='RlxMetaNew')
+    call mma_allocate(RlxDAONew,nLCMO,nRlxNew,Label='RlxDAONew')
+    call mma_allocate(RlxDMONew,nDens,nRlxNew,Label='RlxDMONew')
+    call mma_allocate(RlxDipNew,3,nRlxNew,Label='RlxDipNew')
+    RlxMetaNew(:,:) = RlxMeta(:,:)
+    RlxDAONew(:,:) = RlxDAO(:,:)
+    RlxDMONew(:,:) = RlxDMO(:,:)
+    RlxDipNew(:,:) = RlxDip(:,:)
+  else
+    nRlxNew = nRlx+1
+    iSlot = nRlxNew
+    call mma_allocate(RlxMetaNew,3,nRlxNew,Label='RlxMetaNew')
+    call mma_allocate(RlxDAONew,nLCMO,nRlxNew,Label='RlxDAONew')
+    call mma_allocate(RlxDMONew,nDens,nRlxNew,Label='RlxDMONew')
+    call mma_allocate(RlxDipNew,3,nRlxNew,Label='RlxDipNew')
+    if (nRlx > 0) then
+      RlxMetaNew(:,1:nRlx) = RlxMeta(:,:)
+      RlxDAONew(:,1:nRlx) = RlxDAO(:,:)
+      RlxDMONew(:,1:nRlx) = RlxDMO(:,:)
+      RlxDipNew(:,1:nRlx) = RlxDip(:,:)
+    end if
+  end if
+  if (nRlx > 0) then
+    call mma_deallocate(RlxMeta)
+    call mma_deallocate(RlxDAO)
+    call mma_deallocate(RlxDMO)
+    call mma_deallocate(RlxDip)
+  end if
+  RlxMetaNew(:,iSlot) = [mclr_mult,mclr_sym,iR]
+  RlxDAONew(:,iSlot) = DAO_rlx(:)
+  RlxDMONew(:,iSlot) = D_K(1:nDens)
+  RlxDipNew(:,iSlot) = DM(:)
+  call Put_iScalar('MCLR_NRLX',nRlxNew)
+  call Put_iArray('MCLR_RLX_META',RlxMetaNew,3*nRlxNew)
+  call Put_dArray('MCLR_RLX_DAO',RlxDAONew,nLCMO*nRlxNew)
+  call Put_dArray('MCLR_RLX_DMO',RlxDMONew,nDens*nRlxNew)
+  call Put_dArray('MCLR_RLX_DIP',RlxDipNew,3*nRlxNew)
+# ifdef _HDF5_
+  mclr_h5id = mh5_create_file('MCLRWFN')
+  call mh5_init_attr(mclr_h5id,'MOLCAS_MODULE','MCLR')
+  call run2h5_molinfo(mclr_h5id)
+  call mh5_init_attr(mclr_h5id,'MCLR_NRLX',nRlxNew)
+  dset_id = mh5_create_dset_int(mclr_h5id,'MCLR_RLX_META',2,[3,nRlxNew])
+  call mh5_put_dset(dset_id,RlxMetaNew)
+  call mh5_close_dset(dset_id)
+  dset_id = mh5_create_dset_real(mclr_h5id,'MCLR_RLX_DAO',2,[nLCMO,nRlxNew])
+  call mh5_put_dset(dset_id,RlxDAONew)
+  call mh5_close_dset(dset_id)
+  dset_id = mh5_create_dset_real(mclr_h5id,'MCLR_RLX_DMO',2,[nDens,nRlxNew])
+  call mh5_put_dset(dset_id,RlxDMONew)
+  call mh5_close_dset(dset_id)
+  dset_id = mh5_create_dset_real(mclr_h5id,'MCLR_RLX_DIP',2,[3,nRlxNew])
+  call mh5_put_dset(dset_id,RlxDipNew)
+  call mh5_close_dset(dset_id)
+  call mh5_close_file(mclr_h5id)
+# endif
+  call mma_deallocate(RlxMetaNew)
+  call mma_deallocate(RlxDAONew)
+  call mma_deallocate(RlxDMONew)
+  call mma_deallocate(RlxDipNew)
+  call mma_deallocate(DAO_rlx)
   !*********************************************************************
 end if
 call mma_deallocate(G1q)

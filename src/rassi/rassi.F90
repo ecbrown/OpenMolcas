@@ -13,8 +13,9 @@ subroutine RASSI(IRETURN)
 
 use Index_Functions, only: nTri_Elem
 use Basis_Info, only: nBas
-use Cntrl, only: BINA, Do_SK, DQVD, DYSEXPORT, DYSO, HOP, IFHAM, IFSO, LuExc, LuOne, LuTDM, MLTPLT, NATO, NJOB, NPROP, NSTATE, &
-                 ONLY_OVERLAPS, SaveDens, SONATNSTATE, SONTOSTATES, TRACK
+use Cntrl, only: BINA, Do_SK, DQVD, DYSEXPORT, DYSO, HOP, IFHAM, IFSO, IFWFX, LuExc, LuOne, LuTDM, MLTPLT, NATO, NJOB, NPROP, &
+                 NSTATE, ONLY_OVERLAPS, SaveDens, SONATNSTATE, SONTOSTATES, TRACK
+use wfx_export, only: Export_RASSI_WFX
 use Fock_util_global, only: Fake_CMO2
 use frenkel_global_vars, only: doCoul, doExcitonics, eNucB, vNucB
 use kVectors, only: k_Vector
@@ -263,6 +264,8 @@ else
     ! +++
 
     call PRPROP(PROP,USOR,USOI,SOENE,NSS,OVLP,ENERGY,JBNUM,EigVec)
+
+    if (IFWFX) call Export_RASSI_WFX(PROP,ENERGY,EigVec,OVLP,NSS,USOR,USOI,SOENE)
 
     ! Plot SO-Natural Orbitals if requested
     ! Will also handle mixing of states (sodiag)

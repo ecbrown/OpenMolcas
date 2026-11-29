@@ -288,12 +288,17 @@ class Molcas_wrapper(object):
     if ((self.project is None) or (self.project == '')):
       self.project = 'Noname'
     set_utf8('Project', self.project)
-    # Get scratch directory
+    # Get scratch directory (default to dedicated NVMe NOCOW scratch when unset)
     self._tmpdir = get_utf8('TMPDIR', default='/tmp')
+    default_nvme = '/run/media/ecbrown/ssd2t2/ecbrown/scratch/openmolcas'
+    default_workdir = default_nvme if isdir(default_nvme) else self._tmpdir
     self._pid = get_utf8('MOLCAS_PID', default=getpid())
     self.scratch = get_utf8('WorkDir', default='')
     if (self.scratch == ''):
-      top_workdir = get_utf8('MOLCAS_WORKDIR', default=self._tmpdir)
+      top_workdir = get_utf8('MOLCAS_WORKDIR', default='')
+      if (top_workdir == ''):
+        top_workdir = default_workdir
+        set_utf8('MOLCAS_WORKDIR', top_workdir)
       if (isabs(top_workdir)):
         self.scratch = join(top_workdir, self.project)
         if (usepid):
@@ -337,13 +342,31 @@ class Molcas_wrapper(object):
           raise
       if (not isdir(self.output) or not access(self.output, W_OK)):
         raise MolcasException('"{0}" is not a writable directory'.format(self.output))
-    # Get other variables
+    # Get other variables (default 64 GB memory and 24 threads when unset in caller env)
     if (get_utf8('MOLCAS_MEM', default='') == ''):
-      set_utf8('MOLCAS_MEM', self._rte['DEFMOLCASMEM'])
+      set_utf8('MOLCAS_MEM', self._rte.get('DEFMOLCASMEM', '65536') or '65536')
     if (get_utf8('MOLCAS_DISK', default='') == ''):
       set_utf8('MOLCAS_DISK', self._rte['DEFMOLCASDISK'])
     if (get_utf8('MOLCAS_NPROCS', default='') == ''):
       set_utf8('MOLCAS_NPROCS', '1')
+    raw_mt = get_utf8('MOLCAS_THREADS', default='')
+    raw_omp = get_utf8('OMP_NUM_THREADS', default='')
+    raw_mkl = get_utf8('MKL_NUM_THREADS', default='')
+    if (raw_mt != ''):
+      set_utf8('OMP_NUM_THREADS', raw_mt)
+      if (raw_mkl == ''):
+        set_utf8('MKL_NUM_THREADS', raw_mt)
+    elif (raw_omp != '') or (raw_mkl != ''):
+      eff_thr = raw_omp if (raw_omp != '') else raw_mkl
+      if (raw_omp == ''):
+        set_utf8('OMP_NUM_THREADS', eff_thr)
+      if (raw_mkl == ''):
+        set_utf8('MKL_NUM_THREADS', eff_thr)
+      set_utf8('MOLCAS_THREADS', eff_thr)
+    else:
+      set_utf8('OMP_NUM_THREADS', '24')
+      set_utf8('MKL_NUM_THREADS', '24')
+      set_utf8('MOLCAS_THREADS', '24')
     if (get_utf8('SubProject', default='') == ''):
       set_utf8('SubProject', '')
     if (get_utf8('GeoDir', default='') == ''):
@@ -825,15 +848,28 @@ class Molcas_wrapper(object):
     return command
 
   def _set_threads(self):
+    raw_mt = get_utf8('MOLCAS_THREADS', default='')
+    raw_omp = get_utf8('OMP_NUM_THREADS', default='')
+    raw_mkl = get_utf8('MKL_NUM_THREADS', default='')
     try:
-      threads = int(get_utf8('MOLCAS_THREADS'))
+      if (raw_mt != ''):
+        threads = int(raw_mt)
+      elif (raw_omp != ''):
+        threads = int(raw_omp)
+      elif (raw_mkl != ''):
+        threads = int(raw_mkl)
+      else:
+        threads = 24
     except:
-      threads = 1
+      threads = 24
     if (threads == 0):
       if ('OMP_NUM_THREADS' in environ):
         del environ['OMP_NUM_THREADS']
     else:
-      set_utf8('OMP_NUM_THREADS', threads)
+      if (raw_omp == ''):
+        set_utf8('OMP_NUM_THREADS', threads)
+      if (raw_mkl == ''):
+        set_utf8('MKL_NUM_THREADS', threads)
 
   def run_module(self, name, inp):
     if (self._ready):

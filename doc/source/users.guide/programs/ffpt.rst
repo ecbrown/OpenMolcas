@@ -84,7 +84,8 @@ The program :program:`FFPT` needs :file:`ONEINT`
 Output files
 ............
 
-The program :program:`FFPT` creates/updates file :file:`ONEINT` on output:
+The program :program:`FFPT` creates/updates file :file:`ONEINT` on output.
+With :kword:`DIPO` it also updates the :file:`RUNFILE` (see below).
 
 .. _UG\:sec\:ffpt_input:
 
@@ -123,6 +124,18 @@ The following keywords are known to the
   lines. Each line consists of two entries, the component
   of the dipole operator and the perturbation length. The component is
   specified by a single letter (X, Y or Z).
+
+  In this working tree, :program:`FFPT` also stores the corresponding
+  electric field vector on the :file:`RUNFILE` (label ``FFPT_EFIELD``), with
+  the convention :math:`H_\text{int} = -\boldsymbol{\mu}\cdot\mathbf{E}`:
+  a perturbation length :math:`\lambda` for a component gives the field
+  component :math:`-\lambda`. The value is added to a field vector already
+  stored on the :file:`RUNFILE`. The vector is written to the PGA-WFX-2.0
+  files (see :kword:`WFXExport` in :program:`RASSI` and
+  :numref:`UG:sec:rasscf_krgasscf`) and, as the attribute ``EXT_EFIELD``, to
+  the HDF5 files that contain the molecular information (for example
+  :file:`$Project.scf.h5`, :file:`$Project.rasscf.h5` and
+  :file:`$Project.rassi.h5`).
 
   .. xmldoc:: <KEYWORD MODULE="FFPT" NAME="DIPO" APPEAR="External Electric Field" KIND="CUSTOM" LEVEL="BASIC">
               <HELP>

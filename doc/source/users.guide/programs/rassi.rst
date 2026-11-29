@@ -297,6 +297,24 @@ Output files
   This output is only created if :kword:`NTOCalc` is given in the input. The files
   will contain natural transition orbitals in INPORB (:file:`NTORB`) and Molden (:file:`MD_NTO`) formats.
 
+:file:`$Project.rassi.wfx`
+  Wave function file in the PGA-WFX-2.0 format, created only if the export is
+  requested with :kword:`WFXExport` or with one of the environment variables
+  described there. It is copied to the output directory at the end of the
+  module.
+
+:file:`$Project.rassi.h5`
+  HDF5 file with the results of the calculation (written if |molcas| was built
+  with HDF5 support). In this working tree it also contains the dataset
+  ``REF_MO_VECTORS`` (the orbital coefficients of the first :file:`JOBIPH`
+  file), the dataset ``SFS_VELDIPMOM`` (matrix elements of the velocity
+  operator between the spin-free states, filled when ``Velocity`` integrals
+  are among the properties), and, if :program:`MCLR` has stored relaxed
+  density matrices on the :file:`RUNFILE` (see :numref:`UG:sec:mclr_output_files`),
+  the dataset ``SFS_MCLR_RELAXED_DENSITIES`` (square AO density matrix of each
+  spin-free state) with the attribute ``SFS_MCLR_HAS_RLX`` (1 for the states
+  that have one).
+
   .. :file:`UNSYM`
        The derivative of the transition dipole moment desymmetrized.
 
@@ -496,6 +514,10 @@ Keywords
   For a listing of presently available operators, their labels, and
   component conventions, see
   :program:`SEWARD` program description.
+  In a user-supplied list, as in the default selection, ``Velocity``
+  integrals are treated as an antisymmetric singlet operator; their matrix
+  elements are also stored on the :file:`RUNFILE` and in
+  :file:`$Project.rassi.h5`.
 
   .. xmldoc:: <KEYWORD MODULE="RASSI" NAME="PROPERTY" APPEAR="Properties" KIND="CUSTOM" LEVEL="BASIC">
               %%Keyword: Property <basic>
@@ -1322,6 +1344,82 @@ Keywords
               %%Keyword: TDM <basic>
               <HELP>
               Compute and save transition density matrices. Requires HDF5.
+              </HELP>
+              </KEYWORD>
+
+:kword:`WFXExport`
+  Write the spin-free states to the file :file:`$Project.rassi.wfx` in the
+  PGA-WFX-2.0 format, a WFX file with additional sections. :kword:`WFX` is an
+  equivalent keyword. This option is a local addition to this working tree
+  (:file:`src/rassi/wfx_export.F90`); no calculation was run to check this
+  description while the manual was prepared.
+
+  The export is also switched on, with no keyword, if the environment variable
+  :variable:`MOLCAS_EXPORT_WFX` is set to ``1``, ``ON``, ``YES`` or ``TRUE``
+  (in any case), or if :variable:`MOLCAS_WFX_FILE` is set; in the latter case
+  a copy of the file is also written to the path given by
+  :variable:`MOLCAS_WFX_FILE`, replacing any existing file. The KR-SA-GASSCF
+  option of :program:`RASSCF` (:numref:`UG:sec:rasscf_krgasscf`) writes its
+  file to the same path.
+
+  The export implies :kword:`TRD1`: the one-electron (transition) density
+  matrices are computed and kept for all pairs of states, regardless of the
+  loop reduction normally applied, and the ASCII files of :kword:`TRD1` are
+  written too. The file is written after the properties have been computed,
+  and only if :program:`RASSI` computes the Hamiltonian matrix, which needs
+  the two-electron integrals (or one of :kword:`HEXT`, :kword:`HEFF`,
+  :kword:`HCOM`, :kword:`EJOB`) and is not done with :kword:`ONEL`,
+  :kword:`HOP`, :kword:`TRACk` or :kword:`STOVerlaps`.
+  Spin-orbit states are not exported. All density matrices are expressed in
+  the full orbital basis of the first :file:`JOBIPH` file. The file contains
+
+  * the standard WFX sections: nuclei, the Cartesian primitives (basis
+    functions up to :math:`l=4`), and, as molecular orbitals, the natural
+    orbitals of the first spin-free state with their occupation numbers and
+    approximate energies (from the RASSCF orbital energies on the
+    :file:`RUNFILE`, zero if these are not available), the energy of that
+    state and its virial ratio;
+  * ``<PGA Extended WFX Version>`` and ``<Field Sign Convention>``
+    (``H_int = -mu.E``);
+  * ``<Extended MO Count>`` and ``<Extended MO Primitive Coefficients>``: the
+    orbitals of the first :file:`JOBIPH` file expanded in the primitives;
+  * ``<External Electromagnetic Fields>``: the electric field stored by
+    :program:`FFPT` (:kword:`DIPO`), the magnetic field (zero) and the
+    electric field gradient (read from the :file:`RUNFILE` label
+    ``FFPT_EFG``, which no module of this tree writes, so it is zero);
+  * ``<State Ensemble Metadata>``: for each spin-free state its number,
+    multiplicity, irrep, weight (the same for all states), energy and a label
+    (``S1``, ``D1``, ``T1``, ...);
+  * ``<State Specific 1-RDMs>``: for each state the density matrix
+    ``CI_UNRELAXED``, the relaxed density matrix ``ZVEC_RELAXED`` if
+    :program:`MCLR` has stored one for it (matched by multiplicity, irrep and
+    root number, see :numref:`UG:sec:mclr_output_files`), and for open-shell
+    states the spin density matrix ``SPIN_DENSITY``;
+  * ``<Transition 1-RDMs>``: transition density matrices between states of
+    the same multiplicity;
+  * ``<Spin Transition WE-1-RDMs>``: for pairs of states whose multiplicities
+    differ by 2, the spin transition density matrix of the
+    :math:`M_S=0` components, obtained from the Wigner-Eckart reduced density;
+  * ``<State Interaction Matrix Elements>``: the vectors ``DIPLEN`` (from the
+    ``MltPl  1`` property, including the expectation values), ``DIPVEL``
+    (``Velocity``) and ``ANGMOM`` (``AngMom``) between states of the same
+    multiplicity, and ``SPNORB_EFF`` (``AMFI`` divided by :math:`\sqrt{3}`)
+    between states whose multiplicities differ by at most 2, except between
+    two singlets; each is followed by its norm. They are only written for the
+    operators that are among the computed properties.
+
+  The element symbols in ``<Nuclear Names>`` are only right up to krypton
+  (:math:`Z=36`). The script :file:`Tools/wfx_export/molcas_to_wfx.py` can
+  produce a similar file from :file:`$Project.rassi.h5` (see
+  :numref:`UG:sec:pga_wfx_tools`).
+
+  .. xmldoc:: <KEYWORD MODULE="RASSI" NAME="WFXEXPORT" APPEAR="Export PGA-WFX-2.0 file" KIND="SINGLE" LEVEL="ADVANCED" ALSO="WFX">
+              %%Keyword: WFXExport <advanced>
+              <HELP>
+              Write the spin-free states, with their (transition) density matrices
+              and matrix elements, to the file $Project.rassi.wfx (PGA-WFX-2.0 format).
+              Also enabled by the environment variables MOLCAS_EXPORT_WFX and MOLCAS_WFX_FILE.
+              Implies TRD1.
               </HELP>
               </KEYWORD>
 

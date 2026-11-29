@@ -74,6 +74,7 @@ use rctfld_module, only: lRF
 use wadr, only: CMO, D1A, D1I, DIAF, DMAT, DSPN, FA, FI, FockOcc, OccN, PA, PMAT, TUVX
 use Rank0_Sync, only: Rank0_Bcast
 use input_ras, only: Key, LuInput
+use kr_sagasscf_mod, only: Run_KR_SAGASSCF
 use raswfn, only: cre_raswfn, Wfn_FileID
 use timers, only: TimeCIOpt, TimeInput, TimeOrb, TimeOutput, TimeRelax, TimeTotal, TimeTrans, TimeWfn
 use Active_Space_Check, only: Act_Check_Final, Act_Check_Free, Act_Check_Start, ActStop
@@ -229,6 +230,15 @@ call OpnFls_RASSCF(DSCF,DoCholesky)
 ! Some preliminary input data:
 call Rd1Int()
 if (.not. DSCF) call Rd2Int_RASSCF()
+
+! Variational 2-Component Quaternion KR/KU-SA-GASSCF + Z-Vector + Spinor PGA-WFX-2.0
+if (Key('KRGA') .or. Key('KRRA')) then
+  call StatusLine('RASSCF: ','2c Quaternion KR/KU-SA-GASSCF')
+  call Run_KR_SAGASSCF(LuInput, DSCF, DoCholesky, IRETURN)
+  call ClsFls_RASSCF()
+  call Finalize()
+  return
+end if
 
 ! Printed program header:
 

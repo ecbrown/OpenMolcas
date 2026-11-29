@@ -21,7 +21,8 @@ use kVectors, only: nk_Vector
 use Lebedev_quadrature, only: order_table
 use OneDat, only: sOpSiz, sRdFst, sRdNxt
 use Cntrl, only: BINA, Coor, Do_SK, DO_TMOM, DQVD, FORCE_NON_AO_TDM, HAVE_DIAG, HAVE_HEFF, HEff, IBINA, ICOMP, IFDCPL, IFEJOB, &
-                 IFGCAL, IFHAM, IFHCOM, IFHDIA, IFHEFF, IFHEXT, IFJ2, IFJZ, IFMCAL, IFSHFT, IFSO, IFTDM, IFTRD1, IFXCAL, IPUSED, &
+                 IFGCAL, IFHAM, IFHCOM, IFHDIA, IFHEFF, IFHEXT, IFJ2, IFJZ, IFMCAL, IFSHFT, IFSO, IFTDM, IFTRD1, IFWFX, IFXCAL, &
+                 IPUSED, &
                  IRREP, ISOCMP, L_Eff, LuTDM, MLTPLT, MXPROP, NATO, nAtoms, NBINA, NJOB, NOHAM, NPROP, NQUAD, NrNATO, NSOPR, &
                  nSOThr_PRT, nState, ONLY_OVERLAPS, PNAME, PRCI, PRMEE, PRMER, PRMES, PRORB, PRSXY, PRTRA, PRXVE, PRXVR, PRXVS, &
                  PTYPE, RefEne, RFPert, SAVEDENS, SONATNSTATE, SONTOSTATES, SOPRNM, SOPRTP, SOThr_PRT, ToFile, TRACK
@@ -79,7 +80,8 @@ NCMO = sum(NOSH(1:nIrrep)*NBASF(1:nIrrep))
 NTRA = sum(NOSH(1:nIrrep)**2)
 NTDMZZ = sum(NBASF(1:nIrrep)**2)
 NTDMAB = NTRA
-SaveDens = (IFTRD1 .or. IFTDM) .or. (SONATNSTATE > 0) .or. (SONTOSTATES > 0) .or. NATO .or. Do_TMOM
+if (IFWFX) IFTRD1 = .true.
+SaveDens = (IFTRD1 .or. IFTDM .or. IFWFX) .or. (SONATNSTATE > 0) .or. (SONTOSTATES > 0) .or. NATO .or. Do_TMOM
 if (SaveDens) then
   write(u6,*)
   write(u6,*) ' Info: creating TDMFILE'
@@ -711,7 +713,7 @@ IPUSED(1:NPRPLST) = 0
 do IPROP=1,NPROP
   if (PTYPE(IPROP) /= 'UNDEF.') cycle
   select case (PNAME(IPROP))
-    case ('ANGMOM','MLTPV  2','OMQ','EMFR  RA','EMFR  IA','TMOM  RA','TMOM  IA','TMOM2  I')
+    case ('VELOCITY','ANGMOM','MLTPV  2','OMQ','EMFR  RA','EMFR  IA','TMOM  RA','TMOM  IA','TMOM2  I')
       PTYPE(IPROP) = 'ANTISING'
     case ('AMFI','EMFR0  I')
       PTYPE(IPROP) = 'ANTITRIP'

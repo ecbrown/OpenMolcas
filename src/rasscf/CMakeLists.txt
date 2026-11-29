@@ -75,6 +75,7 @@ set (sources
      inppri.F90
      input_ras.F90
      ivogen_rasscf.F90
+     kr_sagasscf.F90
      linpur.F90
      loadgtuvx.F90
      lpdft_tdm.F90

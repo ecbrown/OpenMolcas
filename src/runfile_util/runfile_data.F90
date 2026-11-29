@@ -214,8 +214,8 @@ character(len=lw), parameter :: LabelsDA(nTocDA) = [ &
                                 'P2INTER         ','D1AO_MS         ','D1SAO_MS        ','MS_FINAL_ROT    ', & ! 193-196
                                 'F1_PDFT         ','F2_PDFT         ','FxyMS           ','SH_Ovlp_Save    ', & ! 297-200
                                 'Old_Phase       ','<rhoB|VnucA>    ','D1ao_PCM        ','SolventWeight   ', & ! 201-204
-                                'ExtFuncParams   ','LPDFT RCTFLD    ','                ','                ', & ! 205-208
-                                '                ','                ','                ','                ', & ! 209-212
+                                'ExtFuncParams   ','LPDFT RCTFLD    ','FFPT_EFIELD     ','FFPT_EFG        ', & ! 205-208
+                                'VEL1_SINGLE     ','MCLR_RLX_DAO    ','MCLR_RLX_DMO    ','MCLR_RLX_DIP    ', & ! 209-212
                                 '                ','                ','                ','                ', & ! 213-216
                                 '                ','                ','                ','                ', & ! 217-220
                                 '                ','                ','                ','                ', & ! 221-224
@@ -313,7 +313,7 @@ character(len=lw), parameter :: LabelsIA(nTocIA) = [ &
                                 'Un_cen Charge   ','PCM_N           ','PCMiSph         ','NVert           ', & !  69- 72
                                 'IntSph          ','NewSph          ','XMolnr          ','XEle            ', & !  73- 76
                                 'iDmp            ','iDmp:S          ','NSTAT_SINGLE    ','cmsNACstates    ', & !  77- 80
-                                'NACstatesOpt    ','                ','                ','                ', & !  81- 84
+                                'NACstatesOpt    ','MCLR_RLX_META   ','                ','                ', & !  81- 84
                                 '                ','                ','                ','                ', & !  85- 88
                                 '                ','                ','                ','                ', & !  89- 92
                                 '                ','                ','                ','                ', & !  93- 96
@@ -386,7 +386,7 @@ character(len=lw), parameter :: LabelsIS(nTocIS) = [ &
                                 'nEFP_Coor       ','Relax Original r','Unique centers  ','nXF             ', & !  69- 72
                                 'CSPF            ','NCONF           ','SH RASSI run    ','isCMSNAC        ', & !  73- 76
                                 'isMECIMSPD      ','CalcNAC_Opt     ','MECI_via_SLAPAF ','nPtDisp         ', & !  77- 80
-                                'Slapaf NumDiff  ','                ','                ','                ', & !  81- 84
+                                'Slapaf NumDiff  ','MCLR_NRLX       ','                ','                ', & !  81- 84
                                 '                ','                ','                ','                ', & !  85- 88
                                 '                ','                ','                ','                ', & !  89- 92
                                 '                ','                ','                ','                ', & !  93- 96

@@ -22,7 +22,7 @@ use Cntrl, only: Atens_Req, BAngRes, BIncre, BStart, DIPR, Do_SK, Do_TMom, DoCD,
 use hfcop, only: Hyperfine_Oper
 #ifdef _HDF5_
 use mh5, only: mh5_put_dset
-use RASSIWfn, only: wfn_sfs_amfi, wfn_sfs_angmom, wfn_sfs_edipmom, wfn_sos_angmomi, wfn_sos_angmomr, wfn_sos_dys, &
+use RASSIWfn, only: wfn_sfs_amfi, wfn_sfs_angmom, wfn_sfs_edipmom, wfn_sfs_veldip, wfn_sos_angmomi, wfn_sos_angmomr, wfn_sos_dys, &
                     wfn_sos_edipmomi, wfn_sos_edipmomr, wfn_sos_spini, wfn_sos_spinr
 use Cntrl, only: RhoDyn
 #endif
@@ -53,7 +53,7 @@ real(kind=wp) :: A, AFactor, AX, AY, AZ, B, BFinal, bPhiRes, Bx, By, Bz, c_1(3,3
                  RYZZ, RZX, RZY, RZZ, RZZX, RZZY, S, S1, S2, SOSTERM(3,3), T, TFinal, THE, TMPm(NTS), TMPMAT(3,3), &
                  TMPVEC(3,3), Zstat
 complex(kind=wp) :: T0(3), TM1
-logical(kind=iwp) :: IFAMFI, IFANGM, IFDIP1
+logical(kind=iwp) :: IFAMFI, IFANGM, IFDIP1, IFVEL1
 integer(kind=iwp), allocatable :: PMAP(:)
 real(kind=wp), allocatable :: AMFIINT(:,:,:), ANGMOME(:,:,:), chicuriT_tens(:,:,:), chiparamT_tens(:,:,:), chiT_tens(:,:,:), &
                               DL(:,:), DV(:,:), DXI(:,:), DXR(:,:), DXXXI(:,:), DXXXR(:,:), DXXYI(:,:), DXXYR(:,:), DXXZI(:,:), &
@@ -66,7 +66,7 @@ real(kind=wp), allocatable :: AMFIINT(:,:,:), ANGMOME(:,:,:), chicuriT_tens(:,:,
                               QYYI(:,:), QYYR(:,:), QYZI(:,:), QYZR(:,:), QZZI(:,:), QZZR(:,:), SOPRI(:,:), SOPRR(:,:), SXI(:,:), &
                               SXR(:,:), SXYI(:,:), SXYR(:,:), SXZI(:,:), SXZR(:,:), SYI(:,:), SYR(:,:), SYXI(:,:), SYXR(:,:), &
                               SYZI(:,:), SYZR(:,:), SZI(:,:), SZR(:,:), SZXI(:,:), SZXR(:,:), SZYI(:,:), SZYR(:,:), TOT2K(:,:), &
-                              UZR(:,:), UZI(:,:), ZI(:,:), ZR(:,:), ZXYZI(:,:,:), ZXYZR(:,:,:)
+                              UZR(:,:), UZI(:,:), VELDIP1(:,:,:), ZI(:,:), ZR(:,:), ZXYZI(:,:,:), ZXYZR(:,:,:)
 #ifdef _HDF5_
 real(kind=wp), allocatable :: TMP(:,:,:)
 #endif
@@ -193,13 +193,16 @@ if (IPGLOB > 0) then
 
   call mma_allocate(ANGMOME,3,NSTATE,NSTATE,Label='ANGMOME')
   call mma_allocate(EDIP1MOM,3,NSTATE,NSTATE,Label='EDIP1MOM')
+  call mma_allocate(VELDIP1,3,NSTATE,NSTATE,Label='VELDIP1')
   call mma_allocate(AMFIINT,3,NSTATE,NSTATE,Label='AMFIINT')
 
   IFANGM = .false.
   IFDIP1 = .false.
+  IFVEL1 = .false.
   IFAMFI = .false.
   ANGMOME(:,:,:) = Zero
   EDIP1MOM(:,:,:) = Zero
+  VELDIP1(:,:,:) = Zero
   AMFIINT(:,:,:) = Zero
   do IPROP=1,NPROP
     if (PNAME(IPROP)(1:6) == 'ANGMOM') then
@@ -211,6 +214,11 @@ if (IPGLOB > 0) then
       IFDIP1 = .true.
       EDIP1MOM(ICOMP(IPROP),:,:) = PROP(:,:,IPROP)
     end if
+    ! add velocity dipole integrals:
+    if (PNAME(IPROP) == 'VELOCITY') then
+      IFVEL1 = .true.
+      VELDIP1(ICOMP(IPROP),:,:) = PROP(:,:,IPROP)
+    end if
     ! add spin-orbit AMFI integrals:
     if (PNAME(IPROP)(1:8) == 'AMFI    ') then
       IFAMFI = .true.
@@ -219,6 +227,7 @@ if (IPGLOB > 0) then
   end do
   if (IFANGM) call Put_dArray('ANGM_SINGLE',ANGMOME,3*NSTATE*NSTATE)
   if (IFDIP1) call Put_dArray('DIP1_SINGLE',EDIP1MOM,3*NSTATE*NSTATE)
+  if (IFVEL1) call Put_dArray('VEL1_SINGLE',VELDIP1,3*NSTATE*NSTATE)
   if (IFAMFI) call Put_dArray('AMFI_SINGLE',AMFIINT,3*NSTATE*NSTATE)
 # ifdef _HDF5_
   call mma_allocate(TMP,NSTATE,NSTATE,3,Label='TMP')
@@ -234,6 +243,12 @@ if (IPGLOB > 0) then
     end do
     call mh5_put_dset(wfn_sfs_edipmom,TMP,[NSTATE,NSTATE,3],[0,0,0])
   end if
+  if (IFVEL1) then
+    do i=1,3
+      TMP(:,:,i) = VELDIP1(i,:,:)
+    end do
+    call mh5_put_dset(wfn_sfs_veldip,TMP,[NSTATE,NSTATE,3],[0,0,0])
+  end if
   if (IFAMFI) then
     do i=1,3
       TMP(:,:,i) = AMFIINT(i,:,:)
@@ -244,6 +259,7 @@ if (IPGLOB > 0) then
 # endif
   call mma_deallocate(ANGMOME)
   call mma_deallocate(EDIP1MOM)
+  call mma_deallocate(VELDIP1)
   call mma_deallocate(AMFIINT)
   !******************************************************
   ! printout of properties over the spin-orbit states

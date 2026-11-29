@@ -86,7 +86,7 @@ if ((IPRLOC(1) < DEBUG) .and. (iRc == _RC_ALL_IS_WELL_)) then
         end if
         ! SVC (ugly hack) Special case: Skip fileorb line. FIXME: we need a more
         ! robust input scanning method so that these things are not necessary
-        if (Command == 'FILE') read(LuInput,'(A)',iostat=istatus) Line
+        if ((Command == 'FILE') .or. (Command == 'KRSO')) read(LuInput,'(A)',iostat=istatus) Line
         if (istatus /= 0) then
           call Error(istatus)
           return

@@ -26,9 +26,9 @@ integer(kind=iwp), intent(in) :: nSize, nTemp
 real(kind=wp), intent(inout) :: H0(nSize), Temp(nTemp)
 character(len=8) :: Label
 character(len=20) :: PriLbl
-logical(kind=iwp) :: Exec
-integer(kind=iwp) :: idum(1), iCmp, iComp, iOpt1, iOpt2, iRc, iSyLbl, nInts
-real(kind=wp) :: Alpha
+logical(kind=iwp) :: Exec, FoundEF
+integer(kind=iwp) :: idum(1), iCmp, iComp, iOpt1, iOpt2, iRc, iSyLbl, nEF, nInts
+real(kind=wp) :: Alpha, EField(3)
 logical(kind=iwp), parameter :: Debug = .false.
 
 !----------------------------------------------------------------------*
@@ -77,6 +77,15 @@ do iComp=1,3
     H0(nInts+4) = H0(nInts+4)-Alpha*Temp(nInts+4)
   end if
 end do
+
+! Record physical external electric field E (H_int = -mu . E = +r . E - Z R . E) on RunFile
+EField(:) = 0.0_wp
+call Qpg_dArray('FFPT_EFIELD',FoundEF,nEF)
+if (FoundEF .and. (nEF == 3)) call Get_dArray('FFPT_EFIELD',EField,3)
+do iComp=1,3
+  if (ComStk(2,1,1,iComp)) EField(iComp) = EField(iComp)-ComVal(2,1,1,iComp)
+end do
+call Put_dArray('FFPT_EFIELD',EField,3)
 
 !----------------------------------------------------------------------*
 !     Normal Exit                                                      *

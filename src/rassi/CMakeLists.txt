@@ -167,6 +167,7 @@ set (sources
      trnsfrm.F90
      usotrans.F90
      wfnsizes_rassi.F90
+     wfx_export.F90
      writedys.F90
      wrmat1.F90
      wrmat.F90

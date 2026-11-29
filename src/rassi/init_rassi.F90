@@ -19,7 +19,8 @@ use rasscf_global, only: doDMRG
 use Cntrl, only: AutoSel_GFac, BINA, CIH5, CITHR, DCHO, DCHS, DEGEN_ETHR, DIPR, Do_Pol, Do_SK, DO_TMOM, DoCD, DYSEXPORT, DYSO, &
                  E_HFC_Req, EPRThr, FnEig, FnTOM, FORCE_NON_AO_TDM, GNuc_set, HAVE_DIAG, HAVE_HEFF, HOP, HypF_rms_Req, IFArgU, &
                  IFCURD, IFDCPL, IFEJOB, IFGCAL, IFGTCALSA, IFGTSHSA, IFHAM, IFHCOM, IFHDIA, IFHEFF, IFHEXT, IFMCAL, IFNTO, &
-                 IFSHFT, IFSO, IFTDM, IFTRD1, IFTRD2, IFXCAL, JBNAME, L_Eff, LHAMI, LOOPDIVIDE, LOOPMAX, LPRPR, LuEig, LuExc, &
+                 IFSHFT, IFSO, IFTDM, IFTRD1, IFTRD2, IFWFX, IFXCAL, JBNAME, L_Eff, LHAMI, LOOPDIVIDE, LOOPMAX, LPRPR, LuEig, &
+                 LuExc, &
                  LuIph, LuMck, LuOne, LuOrd, LuTOM, MINAME, NATens_Calc, NATO, NBINA, NCOUP, NJOB, NMass_set, NOHAM, NOSO, NPROP, &
                  NrNATO, NSOPR, NSOThr_Prt, NSpin_set, NSTATE, OCAN, ONLY_OVERLAPS, OSThr_DipR, OSThr_QIPR, PNAME, PRCI, PRDIPVEC, &
                  PRMEE, PRMER, PRMES, PRORB, PRRAW, PRSXY, PRTRA, PRWEIGHT, PRXVE, PRXVR, PRXVS, PTYPE, QIALL, QIPR, REDUCELOOP, &
@@ -164,6 +165,14 @@ RSPR = .false.
 Force_NON_AO_TDM = .false.
 call get_environment_variable('MOLCAS_FORCE_NON_AO_TDM',STRING)
 if (STRING == 'ON') Force_NON_AO_TDM = .true.
+IFWFX = .false.
+STRING = ' '
+call get_environment_variable('MOLCAS_EXPORT_WFX',STRING)
+call UpCase(STRING)
+if ((STRING == '1') .or. (STRING == 'ON') .or. (STRING == 'YES') .or. (STRING == 'TRUE')) IFWFX = .true.
+STRING = ' '
+call get_environment_variable('MOLCAS_WFX_FILE',STRING)
+if (len_trim(STRING) > 0) IFWFX = .true.
 !nf
 IfDCpl = .false.
 !nf

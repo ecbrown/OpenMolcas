@@ -11,3 +11,49 @@ online: https://www.molcas.org/GV/, http://luscus.sourceforge.net/.
 .. include:: molden.inc
 
 .. .. include:: c2molcas.inc
+
+.. index::
+   single: Tool; molcas_to_wfx.py
+   single: PGA-WFX-2.0
+
+.. _UG\:sec\:pga_wfx_tools:
+
+PGA-WFX-2.0 export scripts
+--------------------------
+
+.. note::
+
+   These scripts are a local addition to this working tree
+   (:file:`Tools/wfx_export/`), not part of the upstream |openmolcas|
+   distribution. They need Python 3 with the :program:`numpy` and
+   :program:`h5py` modules. They were not run while this manual was prepared.
+
+The script :file:`Tools/wfx_export/molcas_to_wfx.py` writes a PGA-WFX-2.0 file
+(see :kword:`WFXExport` in :program:`RASSI` and
+:numref:`UG:sec:rasscf_krgasscf`) from the HDF5 files of a calculation, or
+checks an existing WFX file. Its options are:
+
+* ``--rassi-h5 FILE``: export from :file:`$Project.rassi.h5`. The optional
+  ``--rasscf-h5 FILE`` and ``--mclr-h5 FILE`` give the orbitals and orbital
+  energies of :program:`RASSCF` and the relaxed density matrices of
+  :program:`MCLR`.
+* ``--krgas-h5 FILE``: export from :file:`$Project.krgas.h5` (KR-SA-GASSCF);
+  this option takes precedence over ``--rassi-h5``.
+* ``-o FILE``: name of the output file; by default the name of the HDF5 file
+  with ``.h5`` replaced by ``.wfx``.
+* ``--efield EX EY EZ``, ``--bfield BX BY BZ`` and
+  ``--efg XX XY XZ YY YZ ZZ``: replace the field values written to the file
+  (atomic units).
+* ``--verify-wfx FILE``: only check the given WFX file.
+* ``--json-out FILE``: also write the result of the export and of the check
+  to a JSON file.
+
+After an export, the new file is checked as with ``--verify-wfx``, and the
+result of the check is printed in JSON format.
+
+The scripts :file:`run_pga_benchmarks.py` and
+:file:`run_krgasscf_benchmarks.py` in the same directory run sets of test
+calculations (LiH, H\ :sub:`2`\ CO, OH and HCl) with the :program:`pymolcas`
+driver of a local build, compare the exported files with the HDF5 data and
+with finite-field results, and write JSON summaries. They contain paths of
+the local installation (build, scratch and output directories).

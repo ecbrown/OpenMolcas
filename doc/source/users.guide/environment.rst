@@ -287,8 +287,13 @@ The most important environment variables, used in |molcas|:
     will assign 256MB for the working arrays.
     It is also possible to use Gb (Tb) to specify memory in Gb or Tb.
 
-  * MOLCAS_MEM is undefined --- The default amount of memory (1024MB),
-    will be allocated for the work arrays.
+  * MOLCAS_MEM is undefined --- The default amount of memory will be
+    allocated for the work arrays. This is the value of ``DEFMOLCASMEM`` in
+    the file :file:`molcas.rte`, which is set when |molcas| is configured
+    (CMake variable ``DEFMOLCASMEM``, by default 2048 MB on 64-bit systems,
+    or three quarters of the memory of the build host if that is less). In
+    this working tree, if :file:`molcas.rte` has no ``DEFMOLCASMEM`` entry or
+    the entry is empty, 65536 MB are used.
   * MOLCAS_MEM is defined but nonzero --- This amount of memory
     will be allocated.
 
@@ -359,6 +364,16 @@ The complete list of |molcas|-related environment variables:
   This variable should be used to run |molcas| code with multithreaded capabilities.
   It defines the number of threads that will be used for the multithreaded portions of the code (mostly linear algrebra library calls).
 
+  In this working tree the driver handles the thread variables as follows. If
+  :variable:`MOLCAS_THREADS` is set, :variable:`OMP_NUM_THREADS` is set to the
+  same value, and so is :variable:`MKL_NUM_THREADS` unless it is already set.
+  Otherwise, if :variable:`OMP_NUM_THREADS` or :variable:`MKL_NUM_THREADS` is
+  set, the value of :variable:`OMP_NUM_THREADS` (or, if that is not set, of
+  :variable:`MKL_NUM_THREADS`) is copied to the one of the two that is not set
+  and to :variable:`MOLCAS_THREADS`. If none of the three is set, all of them
+  are set to 24. A value of 0 removes :variable:`OMP_NUM_THREADS` from the
+  environment of the modules.
+
   .. xmldoc:: <KEYWORD MODULE="ENVIRONMENT" NAME="MOLCAS_THREADS" APPEAR="OpenMP threads" KIND="INT" LEVEL="BASIC">
               %%Keyword: MOLCAS_THREADS <basic>
               <HELP>
@@ -410,6 +425,19 @@ The complete list of |molcas|-related environment variables:
               <HELP>
               An environment variable to control echoing of the input.
               To suppress print level, set MOLCAS_ECHO_INPUT to 'NO'.
+              </HELP>
+              </KEYWORD>
+
+:variable:`MOLCAS_EXPORT_WFX`
+  If set to ``1``, ``ON``, ``YES`` or ``TRUE`` (in any case), :program:`RASSI`
+  writes the PGA-WFX-2.0 file :file:`$Project.rassi.wfx`, as with its keyword
+  :kword:`WFXExport`. Local addition to this working tree.
+
+  .. xmldoc:: <KEYWORD MODULE="ENVIRONMENT" NAME="MOLCAS_EXPORT_WFX" APPEAR="RASSI WFX export" KIND="CHOICE" LIST="----,YES" LEVEL="ADVANCED">
+              %%Keyword: MOLCAS_EXPORT_WFX <advanced>
+              <HELP>
+              If set to 1, ON, YES or TRUE, RASSI writes the PGA-WFX-2.0 file
+              $Project.rassi.wfx, as with its keyword WFXExport.
               </HELP>
               </KEYWORD>
 
@@ -759,10 +787,31 @@ The complete list of |molcas|-related environment variables:
               </HELP>
               </KEYWORD>
 
+:variable:`MOLCAS_WFX_FILE`
+  If set to a file name, :program:`RASSI` writes a PGA-WFX-2.0 file (as with
+  its keyword :kword:`WFXExport`) and the KR-SA-GASSCF option of
+  :program:`RASSCF` (:kword:`KRGAsscf`) writes its spinor WFX file, each also
+  to this path, replacing any existing file. Local addition to this working
+  tree.
+
+  .. xmldoc:: <KEYWORD MODULE="ENVIRONMENT" NAME="MOLCAS_WFX_FILE" APPEAR="PGA-WFX-2.0 file" KIND="STRING" LEVEL="ADVANCED">
+              %%Keyword: MOLCAS_WFX_FILE <advanced>
+              <HELP>
+              If set to a file name, RASSI (WFXExport) and the KR-SA-GASSCF option of
+              RASSCF also write their PGA-WFX-2.0 file to this path. For RASSI it also
+              switches the export on.
+              </HELP>
+              </KEYWORD>
+
 :variable:`MOLCAS_WORKDIR`
   A parent directory for all scratch areas. It can be set to an
   absolute PATH (recommended), to a relative PATH, or to a special value PWD
-  (to use current directory for scratch files)
+  (to use current directory for scratch files).
+  In this working tree, if neither :variable:`WorkDir` nor
+  :variable:`MOLCAS_WORKDIR` is set, the driver uses
+  :file:`/run/media/ecbrown/ssd2t2/ecbrown/scratch/openmolcas` if that
+  directory exists, and otherwise :variable:`TMPDIR` (default :file:`/tmp`),
+  and sets :variable:`MOLCAS_WORKDIR` to the directory used.
 
   .. xmldoc:: <KEYWORD MODULE="ENVIRONMENT" NAME="MOLCAS_WORKDIR" APPEAR="Top WORKDIR" KIND="CHOICE" LIST="?DIR" LEVEL="BASIC">
               %%Keyword: MOLCAS_WORKDIR <basic>

@@ -33,8 +33,9 @@ use Definitions, only: wp, iwp
 
 implicit none
 integer(kind=iwp), intent(in) :: fileid
-integer(kind=iwp) :: dsetid, i, isym, j, mcentr, natoms, nb, nbas(8), nbast, nbast1, nbast2, nPrim, nsym
-real(kind=wp) :: potnuc
+integer(kind=iwp) :: dsetid, i, isym, j, mcentr, natoms, nb, nbas(8), nbast, nbast1, nbast2, nEF, nPrim, nsym
+real(kind=wp) :: efield(3), efg(6), potnuc
+logical(kind=iwp) :: found_ef
 character :: lIrrep(24)
 integer(kind=iwp), allocatable :: atnums(:), basis_ids(:,:), desym_basis_ids(:,:), PrimIDs(:,:), QMMap(:)
 real(kind=wp), allocatable :: charges(:), coord(:,:), desym_matrix(:), Primitives(:,:)
@@ -216,6 +217,18 @@ call get_dArray('primitives',Primitives,2*nPrim)
 call mh5_put_dset(dsetid,Primitives)
 call mma_deallocate(Primitives)
 call mh5_close_dset(dsetid)
+
+! External electromagnetic fields from FFPT (if any)
+call Qpg_dArray('FFPT_EFIELD',found_ef,nEF)
+if (found_ef .and. (nEF == 3)) then
+  call Get_dArray('FFPT_EFIELD',efield,3)
+  call mh5_init_attr(fileid,'EXT_EFIELD',1,[3],efield)
+end if
+call Qpg_dArray('FFPT_EFG',found_ef,nEF)
+if (found_ef .and. (nEF == 6)) then
+  call Get_dArray('FFPT_EFG',efg,6)
+  call mh5_init_attr(fileid,'EXT_EFG',1,[6],efg)
+end if
 
 end subroutine run2h5_molinfo
 
