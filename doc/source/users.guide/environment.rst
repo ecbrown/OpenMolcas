@@ -790,16 +790,16 @@ The complete list of |molcas|-related environment variables:
 :variable:`MOLCAS_WFX_FILE`
   If set to a file name, :program:`RASSI` writes a PGA-WFX-2.0 file (as with
   its keyword :kword:`WFXExport`) and the KR-SA-GASSCF option of
-  :program:`RASSCF` (:kword:`KRGAsscf`) writes its spinor WFX file, each also
-  to this path, replacing any existing file. Local addition to this working
-  tree.
+  :program:`RASSCF` (:kword:`KRGAsscf`) writes its spinor WFX file (as with
+  its keyword :kword:`KRWFx`), each also to this path, replacing any existing
+  file. Local addition to this working tree.
 
   .. xmldoc:: <KEYWORD MODULE="ENVIRONMENT" NAME="MOLCAS_WFX_FILE" APPEAR="PGA-WFX-2.0 file" KIND="STRING" LEVEL="ADVANCED">
               %%Keyword: MOLCAS_WFX_FILE <advanced>
               <HELP>
               If set to a file name, RASSI (WFXExport) and the KR-SA-GASSCF option of
-              RASSCF also write their PGA-WFX-2.0 file to this path. For RASSI it also
-              switches the export on.
+              RASSCF (KRWFx) also write their PGA-WFX-2.0 file to this path. For both
+              it also switches the export on.
               </HELP>
               </KEYWORD>
 

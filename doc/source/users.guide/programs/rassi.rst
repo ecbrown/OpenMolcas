@@ -1360,7 +1360,8 @@ Keywords
   a copy of the file is also written to the path given by
   :variable:`MOLCAS_WFX_FILE`, replacing any existing file. The KR-SA-GASSCF
   option of :program:`RASSCF` (:numref:`UG:sec:rasscf_krgasscf`) writes its
-  file to the same path.
+  file to the same path, and :variable:`MOLCAS_WFX_FILE` switches its export
+  on in the same way (:kword:`KRWFx`).
 
   The export implies :kword:`TRD1`: the one-electron (transition) density
   matrices are computed and kept for all pairs of states, regardless of the

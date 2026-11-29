@@ -36,7 +36,7 @@
 module DWSol
 
 use stdalloc, only: mma_allocate, mma_deallocate
-use Constants, only: Zero, One, Two, Three, Half
+use Constants, only: Zero, One, Two, Three, Four, Half
 use Definitions, only: wp, iwp, u6
 
 implicit none
@@ -395,12 +395,16 @@ function DWSol_func(xx,DWlocal)
   real(kind=wp) :: DWSol_func
   real(kind=wp), intent(in) :: xx
   type(type_DW), intent(in) :: DWlocal
+  real(kind=wp) :: tt
 
   DWSol_func = Zero
   select case (DWlocal%DWType)
     case (-1)
       !! the oldest (?) DW-CASSCF (J. Chem. Phys. 120, 7281 (2004)
-      DWSol_func = cosh(xx/DWlocal%DWZeta)**2
+      !! weight sech^2(xx/DWZeta), which decreases with |xx| (it was cosh^2, which grows),
+      !! written as 4t/(1+t)^2 with t = exp(-2|xx/DWZeta|) so that it cannot overflow
+      tt = exp(-Two*abs(xx/DWlocal%DWZeta))
+      DWSol_func = Four*tt/(One+tt)**2
     case (0)
       !! new (?) DW-CASSCF: J. Chem. Phys. 141, 171102 (2014)
       if (xx <= Zero) then

@@ -945,7 +945,8 @@ Output files
 :file:`$Project.krgas.wfx` (optional)
   Spinor wave function file in the PGA-WFX-2.0 format, written by a
   two-component KR-SA-GASSCF calculation (keyword :kword:`KRGAsscf`, see
-  :numref:`UG:sec:rasscf_krgasscf`). It is copied to the output directory
+  :numref:`UG:sec:rasscf_krgasscf`) with the keyword :kword:`KRWFx` or when
+  :variable:`MOLCAS_WFX_FILE` is set. It is copied to the output directory
   at the end of the module.
 
 :file:`$Project.krgas.h5` (optional)
@@ -3227,8 +3228,12 @@ KR-SA-GASSCF keywords
 
    This section documents a local addition to this working tree
    (:file:`src/rasscf/kr_sagasscf.F90`), which is not part of the upstream
-   |openmolcas| distribution. It describes what the source code does; no
-   calculation was run to check it while this manual was prepared.
+   |openmolcas| distribution. It describes what the source code does. The
+   convergence report, the keywords :kword:`KRWFx` and :kword:`KRTH` and the
+   input checks were tested with calculations (the test
+   :file:`test/additional/955.input` covers the first three); the rest of the
+   description was not checked with calculations while this manual was
+   prepared.
 
 The keyword :kword:`KRGAsscf` replaces the standard :program:`RASSCF` procedure
 by a two-component state-averaged GASSCF calculation in a basis of spinors.
@@ -3259,6 +3264,25 @@ rotations preserve the Kramers pairing of the spinors; with
 :kword:`KRKUnrestricted` the two spinors of a pair are rotated independently.
 After the optimization the spinors are semicanonicalized within each subspace.
 
+The optimization is converged if the largest component of the final orbital
+gradient, computed after the semicanonicalization (printed as
+``max|g_SA|`` and stored as the attribute ``MAX_ORB_GRAD`` of the HDF5 file),
+does not exceed the threshold given with :kword:`THRS` (default 1.0e-8). The
+output then has the line ``Converged KR/KU-SA-GASSCF``. Otherwise the module
+prints ``No convergence after n iterations``, with the numbers of L-BFGS and
+Newton-Raphson iterations and the gradient compared with the threshold, a
+warning, and the line ``Not converged KR/KU-SA-GASSCF``. As in a standard
+:program:`RASSCF` calculation that does not converge, the calculation is
+completed and all its results and files are written, but :program:`RASSCF`
+returns the code ``_RC_NOT_CONVERGED_`` (96): the job stops after the module
+(unless :variable:`MOLCAS_TRAP` is set to ``OFF``), and :program:`pymolcas`
+exits with the code 96, so that scripts can detect the failure. The relaxed
+density matrices and dipole moments of such a calculation are not meaningful,
+because the orbital response equations assume a stationary point. With
+:kword:`CIONly` nothing is optimized and the line reads ``CI-only
+KR/KU-SA-GASSCF (orbitals not optimized)``; without non-redundant rotations
+the calculation is converged.
+
 For each selected root the module then computes the unrelaxed one-electron
 density matrix, the transition density matrices with the other selected
 roots, and a relaxed density matrix. For the latter, the orbital response of
@@ -3285,24 +3309,41 @@ keywords described in the previous sections, it recognizes only
 * The roots of :kword:`CIROot` are two-component states; without spin-orbit
   coupling, for instance, a triplet state gives three roots. The second number
   (the CI dimension) is ignored, because the CI matrix is diagonalized
-  completely. The weights can also be given with :kword:`WEIGhts`.
+  completely. At most 256 roots can be selected, and a root number larger
+  than the number of determinants is an input error. The weights can also be
+  given with :kword:`WEIGhts`; they must not be negative, and their sum must
+  be positive.
 * :kword:`RLXRoot` only selects which root energy is stored as the last
-  energy on the :file:`RUNFILE`.
+  energy on the :file:`RUNFILE`. It counts the roots of :kword:`CIROot` in
+  the order in which they are given, and a value outside 1 to the number of
+  roots is an input error.
 * Only the first value of :kword:`ITERations` (maximum number of L-BFGS
   iterations, default 120) and only the last value of :kword:`THRS`
   (convergence threshold for the largest orbital gradient component, default
-  1.0e-8) are used.
+  1.0e-8) are used, but both keywords must be given with all their values
+  (two and three numbers). The Newton-Raphson steps that follow the L-BFGS
+  iterations (at most eight) are not limited by :kword:`ITERations`. With
+  ``ITERations = 0 0`` the orbitals are not optimized, and the calculation is
+  reported as not converged unless the starting orbitals already satisfy the
+  threshold; :kword:`CIONly` is the keyword for a CI calculation in the
+  starting orbitals.
 * :kword:`CIONly` skips the orbital optimization and the orbital response
   (the relaxed density matrices are then equal to the unrelaxed ones).
 * :kword:`ALTEr` permutes the starting orbitals, which are taken from the
-  :file:`RUNFILE` (see below).
+  :file:`RUNFILE` (see below). At most 64 pairs can be given, and the orbital
+  numbers must exist in the given irreducible representation.
 
-All other keywords, including :kword:`SPIN`, :kword:`SYMMetry`,
-:kword:`CHARge`, :kword:`LUMOrb` and :kword:`JOBIph`, are ignored without a
-message. The starting orbitals are the last orbitals stored on the
+Any other :program:`RASSCF` keyword, for instance :kword:`SPIN`,
+:kword:`SYMMetry`, :kword:`CHARge`, :kword:`LUMOrb` or :kword:`JOBIph`, stops
+the module with an input error (``_RC_INPUT_ERROR_``), and so does data of the
+keywords above that cannot be read (for example :kword:`ITERations` with a
+single number, which would otherwise consume the next line of the input). A
+line that is neither a keyword nor data read by one is ignored with a
+warning. The starting orbitals are the last orbitals stored on the
 :file:`RUNFILE` by :program:`RASSCF`, :program:`SCF` or :program:`GUESSORB`,
-in that order of preference. If none is found, they are obtained by
-diagonalizing the one-electron Hamiltonian in the Lowdin-orthonormalized basis.
+in that order of preference. If none is found, the module prints a message
+and obtains them by diagonalizing the one-electron Hamiltonian in the
+Lowdin-orthonormalized basis; :kword:`ALTEr` is then an input error.
 
 Requirements and limitations, as read from the source code:
 
@@ -3314,21 +3355,35 @@ Requirements and limitations, as read from the source code:
 * The basis functions can have angular momentum up to :math:`l=4` (g).
 * Point-group symmetry is only used to select the orbitals of each subspace
   from the starting orbitals; the spinor rotations and the CI expansion are
-  not restricted by symmetry. Calculations with symmetry were not checked.
-* The line ``Converged KR/KU-SA-GASSCF`` is printed in every case, also when
-  the iteration limit is reached; check the maximum gradient printed on it.
+  not restricted by symmetry. Calculations with symmetry failed in both cases
+  that were tested (H2O and OH in :math:`C_{2v}`): the energies differ by 0.5
+  to 1 hartree from the same calculations with ``Group = NoSym``, and the
+  orbitals expanded in the primitive basis are not orthonormal. The module
+  checks this orthonormality (the value ``max|<phi_p|phi_q>-d_pq|`` printed
+  before the iterations) and stops with an error if it exceeds
+  :math:`10^{-6}`, as it did in both cases. Use ``Group = NoSym`` in
+  :program:`GATEWAY`.
+* The one-electron integrals of the overlap, of the one-electron Hamiltonian
+  and of the dipole operator must be on :file:`ONEINT` (they are computed by
+  :program:`SEWARD` by default); if one of them cannot be read, the module
+  stops with an error.
 
 The output gives the Hamiltonian (for example ``2C-AMFI``, ``2C-X2C-BP1E`` or
 ``SF-NONREL``), the subspaces and GAS limits, the iterations, and a final
 table with the energy of each selected root, its excitation energy in
 cm\ :math:`^{-1}`, the :math:`z` component of the unrelaxed and relaxed dipole
 moments, and :math:`\langle L_z + g_e S_z\rangle`. The energies are stored on
-the :file:`RUNFILE`. The files :file:`$Project.krgas.wfx` and (with HDF5
-support) :file:`$Project.krgas.h5` are written. If the environment variable
-:variable:`MOLCAS_WFX_FILE` is set, a copy of the WFX file is written to the
-path it gives, replacing any existing file; :program:`RASSI` uses the same
-variable (see :kword:`WFXExport`), so a later :program:`RASSI` run in the same
-job overwrites that copy.
+the :file:`RUNFILE`, and (with HDF5 support) the file
+:file:`$Project.krgas.h5` is written. The file :file:`$Project.krgas.wfx` is
+written on request only: with the keyword :kword:`KRWFx`, or if the
+environment variable :variable:`MOLCAS_WFX_FILE` is set. In the latter case a
+copy of the WFX file is also written to the path given by the variable,
+replacing any existing file; :program:`RASSI` uses the same variable (see
+:kword:`WFXExport`), so a later :program:`RASSI` run in the same job
+overwrites that copy. For the test suite, the energies of the roots, a
+convergence flag and the relaxed dipole moments (of converged calculations)
+are passed to the verification of :program:`pymolcas` (labels ``E_KRGAS``,
+``KRGAS_CONV`` and ``KRGAS_DIPZ_RLX``).
 
 The WFX file contains the standard WFX sections, with the natural orbitals of
 the spin-summed density of the first selected root as molecular orbitals,
@@ -3375,8 +3430,9 @@ file (see :numref:`UG:sec:pga_wfx_tools`).
               <HELP>
               Run a two-component (spinor) state-averaged GASSCF calculation,
               Kramers-restricted unless KRKUnrestricted is given, with relaxed
-              one-electron density matrices and export of a PGA-WFX-2.0 file.
-              Most other RASSCF keywords are ignored in this mode.
+              one-electron density matrices and, with KRWFx, export of a
+              PGA-WFX-2.0 file. Only some other RASSCF keywords can be used in
+              this mode; the others are input errors.
               </HELP>
               </KEYWORD>
 
@@ -3412,17 +3468,19 @@ file (see :numref:`UG:sec:pga_wfx_tools`).
   ``BP1E`` (the one-electron Breit-Pauli spin-orbit operator of the nuclear
   potential, computed by the module in the primitive basis), or ``NONE`` (no
   spin-orbit coupling). The line is searched for ``NONE``, ``ZERO`` or
-  ``OFF`` first, then for ``BP1E`` or ``BREI``; any other text selects
-  ``AMFI``. If ``AMFI`` is selected but no AMFI integrals are found, the
-  module prints a message and uses ``BP1E``. Without this keyword, AMFI is
-  used if the integrals are available, and no spin-orbit operator otherwise.
+  ``OFF`` first, then for ``BP1E`` or ``BREI``, then for ``AMFI``; any other
+  text is an input error. If ``AMFI`` is selected but no AMFI integrals are
+  found, the module prints a message and uses ``BP1E``. Without this keyword,
+  AMFI is used if the integrals are available, and no spin-orbit operator
+  otherwise.
 
   .. xmldoc:: <KEYWORD MODULE="RASSCF" NAME="KRSO" APPEAR="Spin-orbit operator (KR-SA-GASSCF)" LEVEL="ADVANCED" KIND="STRING">
               %%Keyword: KRSO <advanced>
               <HELP>
               Followed by a line with the spin-orbit operator for KR-SA-GASSCF:
               AMFI (integrals from ONEINT), BP1E (one-electron Breit-Pauli),
-              or NONE. Default: AMFI if available, otherwise none.
+              or NONE; other text is an input error. Default: AMFI if available,
+              otherwise none.
               </HELP>
               </KEYWORD>
 
@@ -3448,43 +3506,53 @@ file (see :numref:`UG:sec:pga_wfx_tools`).
   spaces 1 to :math:`n` and those of the higher GAS spaces are left out of the
   optimization and the orbital response, for example to keep a core hole in a
   core GAS space. Rotations of these spaces with the inactive and secondary
-  spinors are kept. The default, 0, leaves out nothing.
+  spinors are kept. The default, 0, leaves out nothing. A value that is not
+  smaller than the number of GAS spaces would leave out nothing either, and
+  is an input error.
 
   .. xmldoc:: <KEYWORD MODULE="RASSCF" NAME="KRCVS" APPEAR="Core-valence separation (GAS spaces)" LEVEL="ADVANCED" KIND="INT" DEFAULT_VALUE="0" MIN_VALUE="0">
               %%Keyword: KRCVs <advanced>
               <HELP>
               Followed by an integer n: rotations between GAS spaces 1..n and the higher
-              GAS spaces are excluded in KR-SA-GASSCF. Default 0.
+              GAS spaces are excluded in KR-SA-GASSCF. Default 0; n must be smaller
+              than the number of GAS spaces.
               </HELP>
               </KEYWORD>
 
 :kword:`KRWFx`
-  Request the file :file:`$Project.krgas.wfx`. Since this file is always
-  written, the keyword has no effect at present.
+  Write the file :file:`$Project.krgas.wfx` (PGA-WFX-2.0 format, see above).
+  Without this keyword the file is written only if the environment variable
+  :variable:`MOLCAS_WFX_FILE` is set.
 
-  .. xmldoc:: <KEYWORD MODULE="RASSCF" NAME="KRWFX" APPEAR="Export PGA-WFX-2.0 (always on)" LEVEL="ADVANCED" KIND="SINGLE">
+  .. xmldoc:: <KEYWORD MODULE="RASSCF" NAME="KRWFX" APPEAR="Export PGA-WFX-2.0" LEVEL="ADVANCED" KIND="SINGLE">
               %%Keyword: KRWFx <advanced>
               <HELP>
-              Request the PGA-WFX-2.0 file of KR-SA-GASSCF. It is always written,
-              so this keyword has no effect at present.
+              Write the PGA-WFX-2.0 file $Project.krgas.wfx of KR-SA-GASSCF.
+              Without this keyword it is written only if MOLCAS_WFX_FILE is set.
               </HELP>
               </KEYWORD>
 
 :kword:`WEIGhts`
   Followed by the weights of the roots selected with :kword:`CIROot`, one per
-  root; they are normalized to sum to one. The keyword must come after
-  :kword:`CIROot`. It is read only in a KR-SA-GASSCF calculation; the
-  standard :program:`RASSCF` procedure ignores it.
+  root; they must not be negative, and they are normalized to sum to one. The
+  keyword must come after :kword:`CIROot` (otherwise it is an input error). It
+  can only be used in a KR-SA-GASSCF calculation; without :kword:`KRGAsscf` or
+  :kword:`KRRAsscf` it is an input error.
 
   .. xmldoc:: <KEYWORD MODULE="RASSCF" NAME="WEIGHTS" APPEAR="Root weights (KR-SA-GASSCF)" LEVEL="ADVANCED" KIND="REALS_LOOKUP" SIZE="CIROOT_NROOTS">
               %%Keyword: WEIGhts <advanced>
               <HELP>
-              Followed by the weights of the CIROot roots (KR-SA-GASSCF only).
+              Followed by the weights of the CIROot roots (KR-SA-GASSCF only;
+              it must come after CIROot).
               </HELP>
               </KEYWORD>
 
-The keyword :kword:`KRTH` is recognized by the input scanner but has no
-effect.
+The keyword :kword:`KRTH` is reserved but not implemented: if it is given,
+:program:`RASSCF` stops with an input error (``_RC_INPUT_ERROR_``), with or
+without :kword:`KRGAsscf`. The keywords :kword:`KRKUnrestricted`,
+:kword:`KRSO`, :kword:`KRBField`, :kword:`KRWFx`, :kword:`KRCVs` and
+:kword:`WEIGhts` are input errors without :kword:`KRGAsscf` or
+:kword:`KRRAsscf`, instead of being ignored.
 
 The following input, taken from the script :file:`run_krgasscf_benchmarks.py`
 in :file:`Tools/wfx_export`, computes the four lowest

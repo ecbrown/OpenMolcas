@@ -56,4 +56,14 @@ The scripts :file:`run_pga_benchmarks.py` and
 calculations (LiH, H\ :sub:`2`\ CO, OH and HCl) with the :program:`pymolcas`
 driver of a local build, compare the exported files with the HDF5 data and
 with finite-field results, and write JSON summaries. They contain paths of
-the local installation (build, scratch and output directories).
+the local installation (build, scratch and output directories). Since a
+KR-SA-GASSCF calculation that does not converge returns the code 96
+(``_RC_NOT_CONVERGED_``, see :numref:`UG:sec:rasscf_krgasscf`),
+:file:`run_krgasscf_benchmarks.py`, which runs :program:`pymolcas` with
+``check=True``, stops at the first such calculation. With the settings of the
+script this is the first HCl calculation (:math:`N_{\mathrm{GAS}} = 3`): the
+:math:`N_{\mathrm{GAS}} = 3` calculations and the :math:`N_{\mathrm{GAS}} = 4`
+core-hole calculations, including their finite-field partners, end with
+largest orbital gradient components of about :math:`10^{-5}` to
+:math:`10^{-4}`, while all the other calculations of the script (LiH,
+H\ :sub:`2`\ CO, OH and the HCl XAS calculation) converge.

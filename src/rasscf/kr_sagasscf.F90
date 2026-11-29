@@ -25,6 +25,7 @@ use Orbital_Spaces, only: NBAS, NSYM
 use rasscf_global, only: PotNuc
 use OneDat, only: sNoNuc, sNoOri
 use DKH_Info, only: DKroll, IRELAE, DKH_Info_Get
+use input_ras, only: CMD
 #ifdef _HDF5_
 use mh5, only: mh5_close_dset, mh5_close_file, mh5_create_dset_int, mh5_create_dset_real, &
                mh5_create_dset_str, mh5_create_file, mh5_init_attr, mh5_put_dset
@@ -2451,6 +2452,9 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
 #endif
 
   logical(kind=iwp) :: is_ku, do_gass, do_ci_only, do_wfx, cspf, found, has_amfi_1e, has_ang_1e, ls_ok
+  ! Orbital optimization: iterations done, convergence; CIROot seen (WEIGhts must follow it)
+  integer(kind=iwp) :: n_lbfgs, n_nr
+  logical(kind=iwp) :: orb_conv, seen_ciro
   character(len=180) :: Line, so_line, title_str
   character(len=512) :: env_val, ext_wfx_path
   character(len=32) :: so_mode, rel_ham_str
@@ -2532,7 +2536,12 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   thrGrad = 1.0e-8_wp
   is_ku = .false.
   do_ci_only = .false.
-  do_wfx = .true.
+  ! The WFX file is written on request: KRWFx, or MOLCAS_WFX_FILE (see below)
+  do_wfx = .false.
+  n_lbfgs = 0
+  n_nr = 0
+  orb_conv = .true.
+  seen_ciro = .false.
   so_mode = 'AUTO'
   so_scale = One
   bfield(:) = Zero
@@ -2547,7 +2556,11 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   iRoot_idx(1) = 1
   weights(1) = One
 
-  ! Parse LuIn (CleanInput)
+  ! Parse LuIn (CleanInput). Every read is checked: malformed keyword data, the
+  ! keyword KRTH (not implemented) and RASSCF keywords that this parser does not
+  ! read stop the module with _RC_INPUT_ERROR_ (kr_input_error) instead of being
+  ! ignored. A list-directed read with too few values would otherwise consume the
+  ! next keyword line without notice.
   rewind(LuIn)
   do
     read(LuIn, '(A)', iostat=istatus) Line
@@ -2559,22 +2572,32 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
     select case (cmd4)
       case ('END ')
         exit
+      case ('&RAS','KRGA','KRRA')
+        continue
       case ('TITL')
         read(LuIn, '(A)', iostat=istatus) title_str
+        if (istatus /= 0) call kr_input_error('TITLe', 'the title line is missing')
       case ('FROZ')
         read(LuIn, *, iostat=istatus) (nFro_s(isym), isym=1,nSym_l)
+        if (istatus /= 0) call kr_input_error('FROZen', 'expected one integer per irreducible representation')
       case ('INAC')
         read(LuIn, *, iostat=istatus) (nIsh_s(isym), isym=1,nSym_l)
+        if (istatus /= 0) call kr_input_error('INACtive', 'expected one integer per irreducible representation')
       case ('DELE')
         read(LuIn, *, iostat=istatus) (nDel_s(isym), isym=1,nSym_l)
+        if (istatus /= 0) call kr_input_error('DELEted', 'expected one integer per irreducible representation')
       case ('RAS1')
         read(LuIn, *, iostat=istatus) (nRs1_s(isym), isym=1,nSym_l)
+        if (istatus /= 0) call kr_input_error('RAS1', 'expected one integer per irreducible representation')
       case ('RAS2')
         read(LuIn, *, iostat=istatus) (nRs2_s(isym), isym=1,nSym_l)
+        if (istatus /= 0) call kr_input_error('RAS2', 'expected one integer per irreducible representation')
       case ('RAS3')
         read(LuIn, *, iostat=istatus) (nRs3_s(isym), isym=1,nSym_l)
+        if (istatus /= 0) call kr_input_error('RAS3', 'expected one integer per irreducible representation')
       case ('NACT')
         read(LuIn, '(A)', iostat=istatus) so_line
+        if (istatus /= 0) call kr_input_error('NACTel', 'the line with the number of active electrons is missing')
         tmp_ints(:) = 0
         read(so_line, *, iostat=istatus) tmp_ints(1), tmp_ints(2), tmp_ints(3)
         if (istatus /= 0) then
@@ -2582,28 +2605,37 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
           tmp_ints(2) = 0
           tmp_ints(3) = 0
         end if
+        if (istatus /= 0) call kr_input_error('NACTel', 'expected the number of active electrons')
         nact_el = int(tmp_ints(1), kind=iwp)
         nhole1  = int(tmp_ints(2), kind=iwp)
         nelec3  = int(tmp_ints(3), kind=iwp)
       case ('GASS')
         do_gass = .true.
         read(LuIn, *, iostat=istatus) ngas
+        if (istatus /= 0) call kr_input_error('GASScf', 'expected the number of GAS spaces')
         if ((ngas < 1) .or. (ngas > MAX_GAS)) then
           write(u6,*) 'KR-SA-GASSCF: NGAS must be in 1..8, got', ngas
           call Abend()
         end if
         do igas=1,ngas
           read(LuIn, *, iostat=istatus) (ngssh_s(igas, isym), isym=1,nSym_l)
+          if (istatus /= 0) call kr_input_error('GASScf', 'expected the orbitals of each GAS space, one integer per irrep')
           read(LuIn, *, iostat=istatus) igsoccx_s(igas, 1), igsoccx_s(igas, 2)
+          if (istatus /= 0) call kr_input_error('GASScf', 'expected the cumulative minimum and maximum number of electrons')
         end do
       case ('CIRO')
         read(LuIn, '(A)', iostat=istatus) so_line
+        if (istatus /= 0) call kr_input_error('CIROot', 'the line with the number of roots is missing')
         iAll = 0
         read(so_line, *, iostat=istatus) nRoots, lRoots, iAll
         if (istatus /= 0) then
           read(so_line, *, iostat=istatus) nRoots, lRoots
           iAll = 0
         end if
+        if (istatus /= 0) call kr_input_error('CIROot', 'expected the number of roots and the CI dimension')
+        if ((nRoots < 1) .or. (nRoots > size(iRoot_idx))) &
+          call kr_input_error('CIROot', 'the number of roots must be between 1 and 256')
+        seen_ciro = .true.
         if (iAll == 1) then
           do i=1,nRoots
             iRoot_idx(i) = i
@@ -2611,33 +2643,55 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
           end do
         else
           read(LuIn, *, iostat=istatus) (iRoot_idx(i), i=1,nRoots)
+          if (istatus /= 0) call kr_input_error('CIROot', 'expected one root number per root')
           if (nRoots == 1) then
             weights(1) = One
           else
             read(LuIn, *, iostat=istatus) (weights(i), i=1,nRoots)
+            if (istatus /= 0) call kr_input_error('CIROot', 'expected one weight per root')
+            if (any(weights(1:nRoots) < Zero) .or. (sum(weights(1:nRoots)) <= Zero)) &
+              call kr_input_error('CIROot', 'the weights must not be negative, and their sum must be positive')
             weights(1:nRoots) = weights(1:nRoots) / max(sum(weights(1:nRoots)), 1.0e-30_wp)
           end if
         end if
       case ('WEIG')
+        ! The weights belong to the roots of CIROot, which would overwrite them
+        if (.not. seen_ciro) call kr_input_error('WEIGhts', 'WEIGhts must come after CIROot')
         read(LuIn, *, iostat=istatus) (weights(i), i=1,nRoots)
+        if (istatus /= 0) call kr_input_error('WEIGhts', 'expected one weight per root of CIROot')
+        if (any(weights(1:nRoots) < Zero) .or. (sum(weights(1:nRoots)) <= Zero)) &
+          call kr_input_error('WEIGhts', 'the weights must not be negative, and their sum must be positive')
         weights(1:nRoots) = weights(1:nRoots) / max(sum(weights(1:nRoots)), 1.0e-30_wp)
       case ('RLXR')
         read(LuIn, *, iostat=istatus) iRlxRoot
+        if (istatus /= 0) call kr_input_error('RLXRoot', 'expected the number of a root')
       case ('CION')
         do_ci_only = .true.
       case ('ITER')
         read(LuIn, *, iostat=istatus) maxIterOrb, maxIterCI
+        if (istatus /= 0) call kr_input_error('ITERations', 'expected two integers (maximum orbital and CI iterations)')
       case ('THRS')
         read(LuIn, *, iostat=istatus) thrE, thrRot, thrGrad
+        if (istatus /= 0) &
+          call kr_input_error('THRS', 'expected three thresholds (only the last one, for the orbital gradient, is used)')
       case ('ALTE')
         read(LuIn, *, iostat=istatus) nAlter
+        if (istatus /= 0) call kr_input_error('ALTEr', 'expected the number of orbital pairs')
+        if ((nAlter < 0) .or. (nAlter > size(alt_pairs, 2))) &
+          call kr_input_error('ALTEr', 'the number of orbital pairs must be between 0 and 64')
         do i=1,nAlter
           read(LuIn, *, iostat=istatus) alt_pairs(1,i), alt_pairs(2,i), alt_pairs(3,i)
+          if (istatus /= 0) call kr_input_error('ALTEr', 'expected one line per pair: irrep and two orbital numbers')
+          isym = alt_pairs(1,i)
+          if ((isym < 1) .or. (isym > nSym_l)) call kr_input_error('ALTEr', 'irrep number out of range')
+          if ((min(alt_pairs(2,i), alt_pairs(3,i)) < 1) .or. (max(alt_pairs(2,i), alt_pairs(3,i)) > nBas_l(isym))) &
+            call kr_input_error('ALTEr', 'orbital number out of range for its irrep')
         end do
       case ('KRKU')
         is_ku = .true.
       case ('KRSO')
         read(LuIn, '(A)', iostat=istatus) so_line
+        if (istatus /= 0) call kr_input_error('KRSO', 'the line with the spin-orbit operator is missing')
         so_line = adjustl(so_line)
         call UpCase(so_line)
         so_mode = 'AMFI'
@@ -2649,22 +2703,44 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
           so_mode = 'BP1E'
         else if (index(so_line, 'AMFI') > 0) then
           so_mode = 'AMFI'
+        else
+          call kr_input_error('KRSO', 'unknown spin-orbit operator "'//trim(so_line)//'"; use AMFI, BP1E or NONE')
         end if
       case ('KRBF')
         read(LuIn, '(A)', iostat=istatus) so_line
+        if (istatus /= 0) call kr_input_error('KRBField', 'the line with the magnetic field is missing')
         read(so_line, *, iostat=istatus) bfield(1), bfield(2), bfield(3), g_elec
         if (istatus /= 0) then
           read(so_line, *, iostat=istatus) bfield(1), bfield(2), bfield(3)
           g_elec = abs(gElectron)
         end if
+        if (istatus /= 0) call kr_input_error('KRBField', 'expected Bx, By and Bz (au), optionally followed by the g factor')
       case ('KRWF')
         do_wfx = .true.
       case ('KRCV')
         read(LuIn, *, iostat=istatus) igas_cvs
+        if (istatus /= 0) call kr_input_error('KRCVs', 'expected the number of core GAS spaces (an integer)')
+      case ('KRTH')
+        ! Reserved in input_ras.F90, but nothing is implemented for it
+        call kr_input_error('KRTH', 'this keyword is not implemented')
       case default
-        continue
+        if (any(CMD(:) == cmd4(1:4))) then
+          ! A RASSCF keyword that has no effect in a KR-SA-GASSCF calculation
+          write(u6,'(1X,A)') 'The KR-SA-GASSCF input accepts only TITLe, FROZen, INACtive, DELEted, RAS1, RAS2, RAS3, NACTel,'
+          write(u6,'(1X,A)') 'GASScf, CIROot, WEIGhts, RLXRoot, CIONly, ITERations, THRS, ALTEr, KRGAsscf, KRRAsscf,'
+          write(u6,'(1X,A)') 'KRKUnrestricted, KRSO, KRBField, KRWFx and KRCVs.'
+          call kr_input_error(trim(cmd4), 'this RASSCF keyword is not available in a KR-SA-GASSCF calculation')
+        else
+          ! Neither a keyword nor data read by one (as ChkIfKey does in RASSCF)
+          call WarningMessage(1, 'KR-SA-GASSCF: input line not recognized and ignored: '//trim(Line(1:60)))
+        end if
     end select
   end do
+
+  ! MOLCAS_WFX_FILE also requests the WFX file (as it does for WFXExport in RASSI)
+  ext_wfx_path = ''
+  call get_environment_variable('MOLCAS_WFX_FILE', ext_wfx_path)
+  if (len_trim(ext_wfx_path) > 0) do_wfx = .true.
 
   ! Build GAS subspace specification (subsuming CAS [N_GAS=1] and RAS [N_GAS=3])
   nfro_p = sum(nFro_s(1:nSym_l))
@@ -2708,6 +2784,13 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
     end if
   end if
 
+  ! KRCVs n separates GAS 1..n from GAS n+1..ngas, so n >= ngas would exclude nothing
+  if ((igas_cvs < 0) .or. ((igas_cvs > 0) .and. (igas_cvs >= ngas))) then
+    write(so_line, '(A,I0,A,I0,A)') 'KRCVs ', igas_cvs, ' must be between 0 and ', ngas - 1, &
+      ' (the number of GAS spaces minus one)'
+    call kr_input_error('KRCVs', so_line)
+  end if
+
   nact_p = sum(gas_pairs(1:ngas))
   mk = nbast - sum(nDel_s(1:nSym_l))
   nsec_p = mk - nfro_p - nish_p - nact_p
@@ -2742,10 +2825,18 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
     end do
     weights(1:nRoots) = One / real(nRoots, kind=wp)
   end if
+  ! A root that does not exist, or an RLXRoot outside the selected roots, is an
+  ! input error (it was silently replaced or clamped before)
   do i=1,nRoots
-    if ((iRoot_idx(i) < 1) .or. (iRoot_idx(i) > nDet)) iRoot_idx(i) = i
+    if ((iRoot_idx(i) < 1) .or. (iRoot_idx(i) > nDet)) then
+      write(so_line, '(A,I0,A,I0,A)') 'root ', iRoot_idx(i), ' does not exist: the CI space has ', nDet, ' determinants'
+      call kr_input_error('CIROot', so_line)
+    end if
   end do
-  iRlxRoot = max(1_iwp, min(nRoots, iRlxRoot))
+  if ((iRlxRoot < 1) .or. (iRlxRoot > nRoots)) then
+    write(so_line, '(A,I0,A,I0,A)') 'RLXRoot ', iRlxRoot, ' is not between 1 and the number of roots (', nRoots, ')'
+    call kr_input_error('RLXRoot', so_line)
+  end if
 
   call mma_allocate(det_bits, nDet, Label='kr_dets')
   k = 0
@@ -3042,6 +3133,10 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   iSyLbl = 1
   Label1 = 'Mltpl  0'
   call RdOne(iRc, iOpt, Label1, iCmpOne, buf1, iSyLbl)
+  if (iRc /= 0) then
+    write(u6,*) 'KR-SA-GASSCF: cannot read the overlap matrix (Mltpl  0) from ONEINT, iRc =', iRc
+    call Abend()
+  end if
   tot_nuc_chg = buf1(nbast1 + 4)
   call unpack_oneint_kr(buf1, .false., iSyLbl, nSym_l, nBas_l, nbast, S_so)
 
@@ -3051,6 +3146,10 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   iSyLbl = 1
   Label1 = 'OneHam  '
   call RdOne(iRc, iOpt, Label1, iCmpOne, buf1, iSyLbl)
+  if (iRc /= 0) then
+    write(u6,*) 'KR-SA-GASSCF: cannot read the one-electron Hamiltonian (OneHam) from ONEINT, iRc =', iRc
+    call Abend()
+  end if
   call unpack_oneint_kr(buf1, .false., iSyLbl, nSym_l, nBas_l, nbast, h1_so)
 
   dip_so(:,:,:) = Zero
@@ -3066,6 +3165,10 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
       call unpack_oneint_kr(buf1, .false., iSyLbl, nSym_l, nBas_l, nbast, dip_so(:,:,iCmpOne))
       ! Electronic dipole operator is -r
       dip_so(:,:,iCmpOne) = -dip_so(:,:,iCmpOne)
+    else
+      ! Without them every dipole moment printed and exported would be nuclear only
+      write(u6,*) 'KR-SA-GASSCF: cannot read the dipole integrals (Mltpl  1, component', iCmpOne, ') from ONEINT, iRc =', iRc
+      call Abend()
     end if
   end do
 
@@ -3239,6 +3342,9 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
     end block col_fill
   else
     ! Löwdin S^{-1/2} core guess
+    write(u6,'(1X,A)') 'KR-SA-GASSCF: no starting orbitals (RASSCF, SCF or GUESSORB) on the RUNFILE;'
+    write(u6,'(1X,A)') 'the orbitals of the one-electron Hamiltonian in the Lowdin basis are used instead.'
+    if (nAlter > 0) call kr_input_error('ALTEr', 'there are no starting orbitals on the RUNFILE to permute')
     lowdin_blk: block
       real(kind=wp), allocatable :: sv(:), su(:,:), shinv(:,:), hc(:,:), hv(:,:), he(:)
       call mma_allocate(sv, nbast, Label='kr_lsv')
@@ -3258,9 +3364,9 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
           end do
         end if
       end do
-      hc = matmul(transpose(shinv), matmul(h1_so, shinv))
+      hc(:,:) = matmul(transpose(shinv), matmul(h1_so, shinv))
       call dsyev_wrap_kr(nbast, hc, he, hv)
-      su = matmul(shinv, hv)
+      su(:,:) = matmul(shinv, hv)
       C_so(:, 1:mk) = su(:, 1:mk)
       call mma_deallocate(he)
       call mma_deallocate(hv)
@@ -3284,8 +3390,11 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
 
   call mma_allocate(C_desym, nbast, mk, Label='kr_Cds')
   call mma_allocate(C_prim, nPrim_wfx, mk, Label='kr_Cpr')
-  C_desym = matmul(sm, C_so)
-  C_prim = matmul(T_prim_desym(1:nPrim_wfx, 1:nbast), C_desym)
+  ! Arrays from mma_allocate are assigned through (:,:): a whole-array assignment may
+  ! reallocate them (gfortran does so for some matmul results even with equal shapes),
+  ! and mma_deallocate then stops with a memory error (seen for OH cc-pVTZ)
+  C_desym(:,:) = matmul(sm, C_so)
+  C_prim(:,:) = matmul(T_prim_desym(1:nPrim_wfx, 1:nbast), C_desym)
 
   ! Analytical primitive integrals: S_prim, Tkin_prim, Vne_prim, L_prim (r x grad), bp1e_prim
   call mma_allocate(S_prim, nPrim_wfx, nPrim_wfx, Label='kr_Spr')
@@ -3387,11 +3496,11 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   call mma_allocate(bp1e_mo, mk, mk, 3, Label='kr_bmo')
   call mma_allocate(so_use_mo, mk, mk, 3, Label='kr_smo')
 
-  S_mo = matmul(transpose(C_so), matmul(S_so, C_so))
-  S_pchk = matmul(transpose(C_prim), matmul(S_prim, C_prim))
-  Tkin_mo = matmul(transpose(C_prim), matmul(Tkin_prim, C_prim))
-  Vne_mo = matmul(transpose(C_prim), matmul(Vne_prim, C_prim))
-  h1_mo = matmul(transpose(C_so), matmul(h1_so, C_so))
+  S_mo(:,:) = matmul(transpose(C_so), matmul(S_so, C_so))
+  S_pchk(:,:) = matmul(transpose(C_prim), matmul(S_prim, C_prim))
+  Tkin_mo(:,:) = matmul(transpose(C_prim), matmul(Tkin_prim, C_prim))
+  Vne_mo(:,:) = matmul(transpose(C_prim), matmul(Vne_prim, C_prim))
+  h1_mo(:,:) = matmul(transpose(C_so), matmul(h1_so, C_so))
 
   err_ovlp = Zero
   err_mo_ov = Zero
@@ -3547,6 +3656,17 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   write(u6,'(1X,A,I0,A,3ES12.4)') ' Non-redundant orbital parameters = ', nRot, ' | B-field (au) =', bfield(1:3)
   write(u6,'(1X,A,I0,A,ES11.3,A,ES11.3)') ' Unfolded Cartesian primitives = ', nPrim_wfx, &
     ' | max|<phi_p|phi_q>-d_pq| = ', err_ovlp, ' | |T+V-h1|_NR = ', err_oneham
+  ! The orbitals expanded in the primitives (used for L, the BP1E operator and the
+  ! WFX file) must be orthonormal. This check was printed but not acted upon; with
+  ! point-group symmetry it fails (error 1) and the energies are wrong as well.
+  ! (|T+V-h1| is not checked: h1 includes the DKH/X2C terms.)
+  if (.not. (err_ovlp <= 1.0e-6_wp)) then
+    write(u6,'(1X,A,ES11.3)') 'KR-SA-GASSCF: the orbitals expanded in the primitive basis are not orthonormal, max error =', &
+      err_ovlp
+    write(u6,'(1X,A)') 'The expansion in primitives is inconsistent. This happens with point-group symmetry: use Group = NoSym.'
+    call WarningMessage(2,'KR-SA-GASSCF: inconsistent expansion of the orbitals in primitives.')
+    call Abend()
+  end if
 
   ! ====================================================================
   ! Variational Macro-Iteration Orbital Optimization (L-BFGS + Exact NR)
@@ -3610,6 +3730,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
     hist_len = 0
     hist_idx = 0
     do iter_orb=1,maxIterOrb
+      n_lbfgs = iter_orb
       E_prev = E_sa
       g_prev(1:nRot) = g_sa(1:nRot)
 
@@ -3726,6 +3847,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
     call mma_allocate(dx_nr, nRot, 1, Label='kr_dxn')
     do nr_iter=1,8
       if (gmax_orb <= thrGrad) exit
+      n_nr = nr_iter
       call build_cp_hessian_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
                                nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, Jz_ref, &
                                is_ku, nPairs, pair_pq, nRot, U_sp, M_cp)
@@ -3805,18 +3927,43 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
     end do
   end if
 
+  ! Convergence of the orbital optimization. It is decided on the final largest
+  ! orbital gradient component (the value printed here and stored as MAX_ORB_GRAD)
+  ! against the threshold of THRS; the test is false for a NaN gradient. CIONly
+  ! and a calculation without non-redundant rotations have nothing to converge.
+  ! As in RASSCF, a calculation that did not converge is completed and its files
+  ! are written, but the module returns _RC_NOT_CONVERGED_.
+  orb_conv = do_ci_only .or. (nRot == 0) .or. (gmax_orb <= thrGrad)
   write(u6,*)
-  write(u6,'(1X,A,F18.10,A,ES11.3,A,ES11.3)') ' Converged KR/KU-SA-GASSCF: E_SA = ', E_sa, &
-    ' Ha | max|g_SA| = ', gmax_orb, ' | ||U^+U-I||_max = ', tr_err
+  if (do_ci_only) then
+    write(u6,'(1X,A,F18.10,A,ES11.3,A,ES11.3)') ' CI-only KR/KU-SA-GASSCF (orbitals not optimized): E_SA = ', E_sa, &
+      ' Ha | max|g_SA| = ', gmax_orb, ' | ||U^+U-I||_max = ', tr_err
+  else if (orb_conv) then
+    write(u6,'(1X,A,F18.10,A,ES11.3,A,ES11.3)') ' Converged KR/KU-SA-GASSCF: E_SA = ', E_sa, &
+      ' Ha | max|g_SA| = ', gmax_orb, ' | ||U^+U-I||_max = ', tr_err
+  else
+    iReturn = _RC_NOT_CONVERGED_
+    call StatusLine('RASSCF: ','KR-SA-GASSCF not converged')
+    write(u6,'(6X,A,I0,A,I0,A,I0,A)') 'No convergence after ', n_lbfgs + n_nr, ' iterations (', n_lbfgs, &
+      ' L-BFGS, ', n_nr, ' Newton-Raphson)'
+    write(u6,'(6X,A,ES11.3,A,ES11.3,A)') 'Largest orbital gradient component ', gmax_orb, ' > threshold ', thrGrad, ' (THRS)'
+    write(u6,'(6X,A)') 'The relaxed (Z-vector) densities and properties assume a converged wave function.'
+    call WarningMessage(1,'KR-SA-GASSCF: the orbital optimization did not converge.')
+    write(u6,'(1X,A,F18.10,A,ES11.3,A,ES11.3)') ' Not converged KR/KU-SA-GASSCF: E_SA = ', E_sa, &
+      ' Ha | max|g_SA| = ', gmax_orb, ' | ||U^+U-I||_max = ', tr_err
+  end if
   if (.not. is_ku) write(u6,'(1X,A,ES11.3)') ' Exact Kramers pairing residual max||psi_{2p} - T psi_{2p-1}|| = ', krm_err
 
   ! Reorder selected roots iRoot_idx(1:nRoots) into leading slots of root_ene_trial & ci_trial for downstream RDM/ZVec/WFX
   do i=1,nRoots
     root_ene_trial(i) = root_ene(iRoot_idx(i))
   end do
-  ! Save converged energies on RunFile
+  ! Save the energies on the RunFile (also without convergence, as RASSCF does)
   call Put_dScalar('Last energy', root_ene_trial(iRlxRoot))
   call Put_dArray('Last energies', root_ene_trial(1:nRoots), nRoots)
+  ! Values compared by the test suite (pymolcas verify)
+  call Add_Info('E_KRGAS', root_ene_trial(1:nRoots), nRoots, 8)
+  call Add_Info('KRGAS_CONV', [merge(One, Zero, orb_conv)], 1, 1)
 
   ! ====================================================================
   ! Compute unrelaxed spinor 1-RDMs, transition spinor 1-RDMs, & Z-vector
@@ -4050,6 +4197,8 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
       Two * real(zeeman_tr(3, i, i), kind=wp)
   end do
   write(u6,'(1X,A)') repeat('-', 96)
+  ! Relaxed dipole moments for the test suite, where they are defined
+  if (orb_conv .and. (.not. do_ci_only)) call Add_Info('KRGAS_DIPZ_RLX', [(dip_rlx(3, i), i=1,nRoots)], nRoots, 6)
 
   ! Natural orbitals of ground spinor root 1 for core AIMAll <Molecular Orbital ...> tags
   call mma_allocate(U_no, mk, mk, Label='kr_Uno')
@@ -4084,7 +4233,8 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   end if
 
   ! ====================================================================
-  ! Write native Fortran Spinor PGA-WFX-2.0 (.krgas.wfx & $MOLCAS_WFX_FILE)
+  ! Write native Fortran Spinor PGA-WFX-2.0 (.krgas.wfx & $MOLCAS_WFX_FILE),
+  ! requested with KRWFx or by setting MOLCAS_WFX_FILE
   ! ====================================================================
   if (do_wfx) then
     lu_wfx = IsFreeUnit(81)
@@ -4385,5 +4535,14 @@ subroutine dsyev_check_shift_kr(n, M_mat)
   call mma_deallocate(V)
   call mma_deallocate(w)
 end subroutine dsyev_check_shift_kr
+
+subroutine kr_input_error(kword, msg)
+  ! Error in the KR-SA-GASSCF input: report it and stop with _RC_INPUT_ERROR_
+  character(len=*), intent(in) :: kword, msg
+  write(u6,*)
+  write(u6,'(1X,A)') 'KR-SA-GASSCF input error ('//kword//'): '//trim(msg)
+  call WarningMessage(2,'KR-SA-GASSCF: error in the input of '//kword//'.')
+  call Quit_OnUserError()
+end subroutine kr_input_error
 
 end module kr_sagasscf_mod
