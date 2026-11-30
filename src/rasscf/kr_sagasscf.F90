@@ -2378,6 +2378,10 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   real(kind=wp) :: dum_r(1,1)
   complex(kind=wp) :: dum_c(1,1,1)
   logical(kind=iwp) :: newton_try, prof_even
+  ! Time reversal and spin analysis of the final state (kr_final_analysis_kr): parts of the averaged density
+  ! (kr_density_parts), its <S>, and <S^2> of every averaged root
+  real(kind=wp) :: ana_sa(4), ana_spin(3)
+  real(kind=wp), allocatable :: root_s2(:)
   integer(kind=iwp) :: red_cnt(0:MAX_GAS+2, 0:MAX_GAS+2)
   integer(kind=iwp), allocatable :: occ_gas(:,:)
   real(kind=wp), allocatable :: hev(:), Vh(:,:), s_tr(:), g_mod(:)
@@ -4153,6 +4157,8 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
       call WarningMessage(1,'KR-SA-GASSCF: the final orbitals are a saddle point of the averaged energy.')
     end if
   end if
+  ! Time reversal and spin of the final state (densities, <S^2>, character of negative-curvature modes)
+  call kr_final_analysis_kr()
   if (n_flip > 0) then
     write(u6,'(1X,A,I0,A,256(1X,I0))') ' State following changed the averaged roots ', n_flip, &
       ' time(s); the averaged CI roots are now:', iRoot_idx(1:nRoots)
@@ -4650,6 +4656,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
 #endif
 
   ! Cleanup all allocations
+  if (allocated(root_s2)) call mma_deallocate(root_s2)
   call mma_deallocate(C_prim_no)
   call mma_deallocate(no_ene)
   call mma_deallocate(no_occ)
@@ -4802,6 +4809,117 @@ contains
     e_out = E_trial
   end subroutine kr_profile_try_kr
 
+  subroutine kr_energy_at_step_kr(e_out)
+    ! E_SA at U_sp exp(kappa(s_tr)); it overwrites the arrays of the evaluation (H_ci, F_core_sp, F_tot_sp, W_sa)
+    real(kind=wp), intent(out) :: e_out
+    call unpack_kappa_vec_kr(mk, nsp, is_ku, nPairs, pair_pq, nRot, s_tr, kappa_mat)
+    call exp_antiherm_kr(nsp, kappa_mat, expK)
+    U_trial(:,:) = matmul(U_sp, expK)
+    if (.not. is_ku) call enforce_kramers_pairs_kr(nsp, U_trial)
+    call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
+                                 nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_trial, .false., &
+                                 Jz_ref, e_out, root_ene_trial, ci_trial, H_ci, F_core_sp, F_tot_sp, W_sa)
+    eval_cur = .false.
+  end subroutine kr_energy_at_step_kr
+
+  subroutine kr_final_analysis_kr()
+    ! Time reversal and spin of the final state (U_sp, ci_vecs): the time-odd and time-even spin parts of
+    ! the averaged one-particle density (kr_density_parts), <S^2> and <S> of every averaged root
+    ! (kr_spin_squared), and the character of the orbital part of each negative-curvature mode of the
+    ! exact Hessian (kr_rotation_parts). Results in ana_sa, ana_spin and root_s2.
+    complex(kind=wp), allocatable :: Rk(:,:), Dr(:,:), rho(:,:), g1(:,:)
+    real(kind=wp) :: pr(4), sv(3), nearest, xn, ep, em
+    integer(kind=iwp) :: ir, ii, imode, ip, ipbest, nper
+    real(kind=wp) :: wbest, wpair
+
+    call mma_allocate(Rk, nsp, nsp, Label='kr_faR')
+    call mma_allocate(Dr, nsp, nsp, Label='kr_faD')
+    call mma_allocate(rho, nsp, nsp, Label='kr_far')
+    call mma_allocate(g1, nact_sp, nact_sp, Label='kr_fag')
+    if (.not. allocated(root_s2)) call mma_allocate(root_s2, nRoots, Label='kr_rs2')
+    Rk(:,:) = CZ
+    do ii=1,ncore_sp
+      Rk(ii, ii) = CO
+    end do
+    write(u6,*)
+    write(u6,'(1X,A)') ' Time reversal and spin of the final state'
+    write(u6,'(6X,A)') 'Root        <S^2>       nearest S(S+1)  |<S^2>-S(S+1)|      <S_x>        <S_y>        <S_z>    '// &
+                       '  time-odd part of its density'
+    do ir=1,nRoots
+      ! one root: D(p,q) = <a+_p a_q>; ket-first operator matrix transpose(D) in the reference basis
+      call compute_active_1rdm_kr(nDet, det_bits, nact_sp, ci_vecs(:, iRoot_idx(ir)), ci_vecs(:, iRoot_idx(ir)), g1)
+      g1(:,:) = Half * (g1(:,:) + conjg(transpose(g1(:,:))))
+      Dr(:,:) = CZ
+      do ii=1,ncore_sp
+        Dr(ii, ii) = CO
+      end do
+      Dr(act_off+1:act_off+nact_sp, act_off+1:act_off+nact_sp) = transpose(g1(:,:))
+      Rk(act_off+1:act_off+nact_sp, act_off+1:act_off+nact_sp) = Rk(act_off+1:act_off+nact_sp, act_off+1:act_off+nact_sp) &
+                                                                  + weights(ir) * transpose(g1(:,:))
+      rho(:,:) = matmul(U_sp, matmul(Dr, conjg(transpose(U_sp))))
+      call kr_density_parts(nsp, rho, pr, sv)
+      call kr_spin_squared(nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, U_sp, S_spin_ref, &
+                           ci_vecs(:, iRoot_idx(ir):iRoot_idx(ir)), root_s2(ir))
+      ! nearest S(S+1), S = 0, 1/2, 1, ...
+      xn = Half * (sqrt(One + Four * max(root_s2(ir), Zero)) - One)
+      xn = real(nint(Two * xn), kind=wp) * Half
+      nearest = xn * (xn + One)
+      write(u6,'(6X,I4,2X,F16.12,4X,F6.2,6X,ES11.3,3(1X,ES12.4),3X,ES11.3)') ir, root_s2(ir), nearest, &
+        abs(root_s2(ir) - nearest), sv(1:3), sqrt(pr(3)**2 + pr(4)**2)
+    end do
+    rho(:,:) = matmul(U_sp, matmul(Rk, conjg(transpose(U_sp))))
+    call kr_density_parts(nsp, rho, ana_sa, ana_spin)
+    write(u6,'(6X,A,ES11.3,A,ES11.3,A,ES11.3,A)') 'Averaged density: time-odd part ', sqrt(ana_sa(3)**2 + ana_sa(4)**2), &
+      ' (spin magnetization ', ana_sa(4), ', charge current ', ana_sa(3), ')'
+    write(u6,'(6X,A,ES11.3,A,3ES12.4,A)') 'Averaged density: time-even spin current ', ana_sa(2), ', <S> = (', ana_spin(1:3), ' )'
+    write(u6,'(6X,A,F16.12)') 'Averaged <S^2> = ', sum(weights(1:nRoots) * root_s2(1:nRoots))
+
+    ! Character of the negative-curvature modes (orbital part only, fractions of the norm of delta rho)
+    if (need_hess .and. (n_neg > 0)) then
+      if (is_ku) then
+        nper = 8
+      else
+        nper = 4
+      end if
+      write(u6,'(6X,A)') 'Negative-curvature modes of the exact Hessian (orbital part of the density change, fractions;'
+      write(u6,'(6X,A)') 'the energy at +-0.1 along the mode: odd and even parts):'
+      write(u6,'(6X,A)') 'mode   eigenvalue   charge density  spin current  charge current  spin magnetization'// &
+                         '   E(+)-E(-)    E(+)+E(-)-2E   largest pair (Kramers pairs)'
+      do imode=1,min(n_neg, 16_iwp)
+        call kr_rotation_parts(mk, nsp, is_ku, nPairs, pair_pq, nRot, U_sp, Rk, Vh(:, imode), pr)
+        xn = sqrt(sum(pr(:)**2))
+        if (xn > Zero) pr(:) = pr(:)**2 / xn**2
+        ipbest = 1
+        wbest = -One
+        do ip=1,nPairs
+          wpair = sum(Vh(nper*(ip-1)+1:nper*ip, imode)**2)
+          if (wpair > wbest) then
+            wbest = wpair
+            ipbest = ip
+          end if
+        end do
+        s_tr(:) = 0.1_wp * Vh(:, imode)
+        call kr_energy_at_step_kr(ep)
+        s_tr(:) = -0.1_wp * Vh(:, imode)
+        call kr_energy_at_step_kr(em)
+        write(u6,'(6X,I4,1X,ES12.4,4(3X,F11.6),2(2X,ES12.4),4X,3A,2(A,I0),A,F6.3,A)') imode, hev(imode), pr(1:4), &
+          ep - em, ep + em - Two * E_sa, &
+          trim(kr_space_name(space_id_p(pair_pq(1, ipbest)), ngas)), '-', trim(kr_space_name(space_id_p(pair_pq(2, ipbest)), ngas)), &
+          ' (', pair_pq(1, ipbest), ',', pair_pq(2, ipbest), ': ', wbest, ')'
+      end do
+      ! back to the evaluation at U_sp
+      call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
+                                   nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_sp, .true., Jz_ref, &
+                                   E_sa, root_ene, ci_vecs, H_ci, F_core_sp, F_tot_sp, W_sa)
+      call pack_grad_vec_kr(nsp, is_ku, nPairs, pair_pq, nRot, W_sa, g_sa)
+      eval_cur = .true.
+    end if
+    call mma_deallocate(g1)
+    call mma_deallocate(rho)
+    call mma_deallocate(Dr)
+    call mma_deallocate(Rk)
+  end subroutine kr_final_analysis_kr
+
 end subroutine Run_KR_SAGASSCF
 
 pure function kr_occ_move_closed(ngas, gas_pairs, cum_min, cum_max, ndet, occ_gas, a, b) result(closed)
@@ -4839,6 +4957,134 @@ pure function kr_space_name(id, ngas) result(nm)
     write(nm, '(A,I0)') 'GAS', id - 1
   end if
 end function kr_space_name
+
+! ======================================================================
+! Time-reversal and spin analysis (third pass)
+! ======================================================================
+
+subroutine kr_density_parts(nsp, rho_ref, parts, spin_vec)
+  ! rho_ref: a one-particle operator in the reference basis {phi_m alpha, phi_m beta} (phi_m real and
+  ! orthonormal), rho_ref(2(m-1)+s, 2(n-1)+t). Each 2x2 spin block (m, n) is n_mn 1 + m_mn . sigma.
+  ! Time reversal T = U_T K0 (T phi alpha = phi beta, T phi beta = -phi alpha) maps n -> conjg(n) and
+  ! m -> -conjg(m), so
+  !   parts(1) = || Re n || (time even: charge density),   parts(2) = || Im m || (time even: spin current),
+  !   parts(3) = || Im n || (time odd: charge current),     parts(4) = || Re m || (time odd: spin magnetization),
+  ! Frobenius norms of the operator, ||n x 1 + m.sigma||^2 = 2 (||n||^2 + sum_k ||m_k||^2), so that
+  ! parts(3)^2 + parts(4)^2 = ||(rho - T rho T^-1)/2||^2. spin_vec = (Tr m_x, Tr m_y, Tr m_z), which is <S>
+  ! for a density (S = sigma/2).
+  integer(kind=iwp), intent(in) :: nsp
+  complex(kind=wp), intent(in) :: rho_ref(nsp, nsp)
+  real(kind=wp), intent(out) :: parts(4), spin_vec(3)
+  integer(kind=iwp) :: m, n
+  complex(kind=wp) :: b11, b12, b21, b22, cn, cm(3)
+
+  parts(:) = Zero
+  spin_vec(:) = Zero
+  do n=1,nsp/2
+    do m=1,nsp/2
+      b11 = rho_ref(2*m-1, 2*n-1)
+      b12 = rho_ref(2*m-1, 2*n)
+      b21 = rho_ref(2*m,   2*n-1)
+      b22 = rho_ref(2*m,   2*n)
+      cn = Half * (b11 + b22)
+      cm(1) = Half * (b12 + b21)
+      cm(2) = Half * CI_U * (b12 - b21)
+      cm(3) = Half * (b11 - b22)
+      parts(1) = parts(1) + real(cn, kind=wp)**2
+      parts(2) = parts(2) + sum(aimag(cm(:))**2)
+      parts(3) = parts(3) + aimag(cn)**2
+      parts(4) = parts(4) + sum(real(cm(:), kind=wp)**2)
+      if (m == n) spin_vec(:) = spin_vec(:) + real(cm(:), kind=wp)
+    end do
+  end do
+  parts(:) = sqrt(Two * parts(:))
+end subroutine kr_density_parts
+
+subroutine kr_rotation_parts(mk, nsp, is_ku, nPairs, pair_pq, nRot, U_sp, Rk_sp, xvec, parts)
+  ! Character of an orbital rotation x (the parameters of unpack_kappa_vec_kr): the parts of
+  ! kr_density_parts of the first-order change of the density operator, delta rho = U (kappa Rk - Rk kappa) U^+,
+  ! with Rk_sp(q, p) = <a+_p a_q> (ket index first) in the spinor basis U_sp. The CI response is not included.
+  integer(kind=iwp), intent(in) :: mk, nsp, nPairs, pair_pq(2, nPairs), nRot
+  logical(kind=iwp), intent(in) :: is_ku
+  complex(kind=wp), intent(in) :: U_sp(nsp, nsp), Rk_sp(nsp, nsp)
+  real(kind=wp), intent(in) :: xvec(nRot)
+  real(kind=wp), intent(out) :: parts(4)
+  complex(kind=wp), allocatable :: kap(:,:), drho(:,:)
+  real(kind=wp) :: svec(3)
+
+  call mma_allocate(kap, nsp, nsp, Label='kr_rpk')
+  call mma_allocate(drho, nsp, nsp, Label='kr_rpd')
+  call unpack_kappa_vec_kr(mk, nsp, is_ku, nPairs, pair_pq, nRot, xvec, kap)
+  drho(:,:) = matmul(kap, Rk_sp) - matmul(Rk_sp, kap)
+  drho(:,:) = matmul(U_sp, matmul(drho, conjg(transpose(U_sp))))
+  call kr_density_parts(nsp, drho, parts, svec)
+  call mma_deallocate(drho)
+  call mma_deallocate(kap)
+end subroutine kr_rotation_parts
+
+subroutine kr_spin_squared(nsp, ncore_sp, nact_sp, act_off, ndet, dets, U_sp, S_spin_ref, ci, s2)
+  ! ci(ndet, 1): the CI vector
+  ! <S^2> of one CI vector ci (inactive spinors 1..ncore_sp doubly occupied, active ones act_off+1..),
+  ! exactly, from its active 1- and 2-RDM gam(t,u) = <a+_t a_u>, Gam(r,s,t,u) = <a+_r a+_t a_u a_s>.
+  ! With s = s_k = U^+ S_k U (k = x, y, z) and sum_k s_k^2 = 3/4 over the whole spinor space:
+  !   <S^2> = 3 N / 4 + sum_k [ sum_{rstu act} s_rs s_tu Gam_rstu + 2 Tr_c(s) <s>_act
+  !           - 2 sum_{c core} sum_{x,y act} s_xc s_cy gam_xy + Tr_c(s)^2 - sum_{r,t core} s_rt s_tr ]
+  integer(kind=iwp), intent(in) :: nsp, ncore_sp, nact_sp, act_off, ndet, dets(ndet)
+  complex(kind=wp), intent(in) :: U_sp(nsp, nsp), S_spin_ref(nsp, nsp, 3), ci(ndet, 1)
+  real(kind=wp), intent(out) :: s2
+  complex(kind=wp), allocatable :: gam(:,:), Gam2(:,:,:,:), sk(:,:)
+  complex(kind=wp) :: acc, trc, sact
+  integer(kind=iwp) :: k, r, s, t, u, c
+  real(kind=wp) :: nel
+
+  call mma_allocate(gam, nact_sp, nact_sp, Label='kr_s2g')
+  call mma_allocate(Gam2, nact_sp, nact_sp, nact_sp, nact_sp, Label='kr_s2G')
+  call mma_allocate(sk, nsp, nsp, Label='kr_s2s')
+  call compute_sa_active_2rdm_kr(ndet, dets, nact_sp, 1_iwp, [One], ci, gam, Gam2)
+  nel = real(ncore_sp, kind=wp)
+  do t=1,nact_sp
+    nel = nel + real(gam(t, t), kind=wp)
+  end do
+  acc = cmplx(0.75_wp * nel, Zero, kind=wp)
+  do k=1,3
+    sk(:,:) = matmul(conjg(transpose(U_sp)), matmul(S_spin_ref(:,:,k), U_sp))
+    ! active-active
+    do u=1,nact_sp
+      do t=1,nact_sp
+        do s=1,nact_sp
+          do r=1,nact_sp
+            acc = acc + sk(act_off+r, act_off+s) * sk(act_off+t, act_off+u) * Gam2(r, s, t, u)
+          end do
+        end do
+      end do
+    end do
+    trc = CZ
+    do c=1,ncore_sp
+      trc = trc + sk(c, c)
+    end do
+    sact = CZ
+    do u=1,nact_sp
+      do t=1,nact_sp
+        sact = sact + sk(act_off+t, act_off+u) * gam(t, u)
+      end do
+    end do
+    acc = acc + Two * trc * sact + trc**2
+    do c=1,ncore_sp
+      do u=1,nact_sp
+        do t=1,nact_sp
+          acc = acc - Two * sk(act_off+t, c) * sk(c, act_off+u) * gam(t, u)
+        end do
+      end do
+      do r=1,ncore_sp
+        acc = acc - sk(r, c) * sk(c, r)
+      end do
+    end do
+  end do
+  s2 = real(acc, kind=wp)
+  call mma_deallocate(sk)
+  call mma_deallocate(Gam2)
+  call mma_deallocate(gam)
+end subroutine kr_spin_squared
 
 ! ======================================================================
 ! Analytic linearization of the averaged energy E_SA(U) (second pass):
