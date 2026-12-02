@@ -50,7 +50,7 @@ extern "C" {
 
 /* Semantic version (mirrors CONVENTIONS.md qtaim.conventions.v1) */
 #define QTAIM_VERSION_MAJOR 1
-#define QTAIM_VERSION_MINOR 2
+#define QTAIM_VERSION_MINOR 3
 #define QTAIM_VERSION_PATCH 0
 
 /* Automatic symmetry-preserving Gamma-centered k-point selector sentinel */
@@ -58,6 +58,7 @@ extern "C" {
 
 /* Fundamental constants in Gaussian atomic units (CONVENTIONS.md Section 3) */
 #define QTAIM_C_AU                  137.035999084
+#define QTAIM_LAMBDA_COMPTON_AU     (1.0 / 137.035999084)   /* alpha * a_0 = 1 / c */
 #define QTAIM_POISSON_RHS_FACTOR    12.56637061435917295385 /* 4 * pi */
 #define QTAIM_MAXWELL_ENERGY_DIV    25.13274122871834590770 /* 8 * pi */
 #define QTAIM_KATO_SLOPE_PER_Z      (-2.0)
@@ -562,6 +563,146 @@ QTAIM_API int32_t qtaim_crystal_integrate_cell_flat(
     int32_t sym_mode,
     double *out_atoms_flat,
     double *summary_out3);
+
+/* -------------------------------------------------------------------------
+ * 10. G_{4+M_F,4+M_F,0|M_B,M_B} Schwinger-Bader Core, Dyadic <-> Witt
+ *     Isomorphism, Auto-Telescoping Compton Horizon, & Sector Plugins
+ * ------------------------------------------------------------------------- */
+#define QTAIM_GA44_DIM       256
+#define QTAIM_PLUGIN_ABI_V1  1u
+
+/* Explicitly tagged 2-body XC / cumulant tiers (CONVENTIONS.md Section 6, Principle 5) */
+enum qtaim_xc_tier {
+    QTAIM_XC_NONE          = 0, /* Hartree only / 1e exact */
+    QTAIM_XC_EXACT_2RDM    = 1, /* Exact inactive + active 2-RDM cumulant (KS/KR-SA-GASSCF, FCI) */
+    QTAIM_XC_LOWRANK_MODES = 2, /* Low-rank Cholesky / DF / natural-geminal modes + honest residual */
+    QTAIM_XC_KS_DFT        = 3, /* Semilocal/hybrid Kohn-Sham DFT adapter (never conflated with 2-RDM) */
+    QTAIM_XC_HF_EXCHANGE   = 4  /* Single-determinant RHF/ROHF/UHF Fock exchange cumulant */
+};
+
+/* Auto-telescoping Schwinger-Bader horizon selector (lambda_C = 0 on L_BO; 1/c on L_chem) */
+enum qtaim_horizon_mode {
+    QTAIM_HORIZON_AUTO    = 0,
+    QTAIM_HORIZON_SHARP   = 1, /* Heaviside zero-flux basin (lambda_C = 0) */
+    QTAIM_HORIZON_COMPTON = 2  /* Furry Compton POVM + Erf-Maxwell (lambda_C = 1/c) */
+};
+
+/* Sector plugin capability flags */
+enum qtaim_plugin_caps {
+    QTAIM_PCAP_WITT_1RDM      = (1u << 0),
+    QTAIM_PCAP_EXACT_2RDM     = (1u << 1),
+    QTAIM_PCAP_LOWRANK_MODES  = (1u << 2),
+    QTAIM_PCAP_KS_DFT         = (1u << 3),
+    QTAIM_PCAP_RELATIVISTIC   = (1u << 4),
+    QTAIM_PCAP_NONBO_WEYL     = (1u << 5),
+    QTAIM_PCAP_PERIODIC_BLOCH = (1u << 6)
+};
+
+/* Fixed 256-blade West-Coast G_{4,4,0} multivector (+1,-1,-1,-1, +1,-1, +1,+1):
+ * bitmask b in 0..255 represents canonical ordered wedge product of g_0 .. g_7. */
+typedef struct qtaim_mv44 {
+    double c[QTAIM_GA44_DIM];
+} qtaim_mv44;
+
+typedef struct qtaim_plugin_dso qtaim_plugin_dso;
+
+/* Polynomial-scaling osp(2 M_F | 2 M_B) -> G_{4,4,0} sector plugin vtable */
+typedef struct qtaim_sector_plugin {
+    uint32_t    abi_version;        /* QTAIM_PLUGIN_ABI_V1 */
+    const char *name;               /* e.g. "dirac_4c_krgas", "pyscf_manybody", "cp2k_quickstep" */
+    int32_t     m_fermi;            /* M_F fermionic Witt pairs in G_{M_F, M_F, 0} */
+    int32_t     m_bose;             /* M_B bosonic Weyl pairs in W_{M_B, M_B} */
+    int32_t     xc_tier;            /* enum qtaim_xc_tier */
+    int32_t     horizon_mode;       /* enum qtaim_horizon_mode */
+    uint32_t    capabilities;       /* bitwise OR of enum qtaim_plugin_caps */
+    double      xc_trunc_residual;  /* raw unforced cumulant trace residual for LOWRANK_MODES */
+    void       *provider_ctx;
+
+    /* Project osp(2 M_F | 2 M_B) state into a qtaim_wfn* handle (1-RDM + tagged cumulant + <EDF>) */
+    int32_t   (*build_wfn)(void *pctx, qtaim_ctx *ctx, qtaim_wfn **wfn_out);
+
+    /* Optional direct G_{4,4,0} body-frame osmotic scalar Gamma_chem(y) > 0 & 4-current/Faraday jet */
+    int32_t   (*eval_osmotic_ga44)(
+        void *pctx,
+        qtaim_int n_pts,
+        const double *xyz_pts,
+        double *gamma_osm_out,
+        double *grad_gamma_out,
+        qtaim_mv44 *mv_current_out);
+
+    /* Optional symplectic Weyl W_{M_B, M_B} bosonic nuclear/phonon/cavity moments {occ, <q>, <p>} */
+    int32_t   (*fetch_weyl_moments)(void *pctx, int32_t *n_modes_out, double *moments_out3);
+
+    void      (*destroy)(void *pctx);
+} qtaim_sector_plugin;
+
+typedef int32_t (*qtaim_plugin_init_fn)(qtaim_sector_plugin *out_plugin);
+
+/* West-Coast G_{4,4,0} multivector algebra (+1,-1,-1,-1, +1,-1, +1,+1) */
+QTAIM_API int32_t qtaim_ga44_metric_sig(int32_t *sig_out8);
+QTAIM_API void    qtaim_mv44_zero(qtaim_mv44 *out);
+QTAIM_API void    qtaim_mv44_scalar(double s, qtaim_mv44 *out);
+QTAIM_API int32_t qtaim_mv44_blade(uint32_t mask, double coeff, qtaim_mv44 *out);
+QTAIM_API int32_t qtaim_mv44_gp(const qtaim_mv44 *A, const qtaim_mv44 *B, qtaim_mv44 *out);
+QTAIM_API int32_t qtaim_mv44_wedge(const qtaim_mv44 *A, const qtaim_mv44 *B, qtaim_mv44 *out);
+QTAIM_API int32_t qtaim_mv44_lcontract(const qtaim_mv44 *A, const qtaim_mv44 *B, qtaim_mv44 *out);
+QTAIM_API int32_t qtaim_mv44_reverse(const qtaim_mv44 *A, qtaim_mv44 *out);
+QTAIM_API int32_t qtaim_mv44_commutator(const qtaim_mv44 *A, const qtaim_mv44 *B, qtaim_mv44 *out);
+
+/* Conformal G_{1,1,0} null Witt pair (e_o, e_inf) & Bader virial bivector D_vir = e_o ^ e_inf */
+QTAIM_API int32_t qtaim_mv44_null_conformal(
+    qtaim_mv44 *eo_out,
+    qtaim_mv44 *einf_out,
+    qtaim_mv44 *dvir_out);
+
+/* Bijective Isomorphism: 3x3 Gibbs Dyadic M[9] <-> G_{3,3,0}^+ Grade-2 Witt Bivector B_M in G_{4,4,0}
+ *   B_M = 0.5 * sum_{i,j=1}^3 M_{ij} (w_i ^ w^j),  [B_A, B_B] == B_{[A, B]},  Tr(M) recovered exactly. */
+QTAIM_API int32_t qtaim_dyadic3x3_to_witt44(const double *M9, qtaim_mv44 *B_out);
+QTAIM_API int32_t qtaim_witt44_to_dyadic3x3(const qtaim_mv44 *B_in, double *M9_out, double *trace_out);
+
+/* Faraday bivector F = E + c I_4 B & Maxwell stress sandwich -F v F / (8 pi) == 3x3 Maxwell dyadic */
+QTAIM_API int32_t qtaim_maxwell_faraday_stress44(
+    const double *E3,
+    const double *B3,
+    double c_au,
+    qtaim_mv44 *F_out,
+    double *lagrangian_em_out,
+    double *energy_dens_out,
+    double *poynting3_out,
+    double *T_dyadic9_out);
+
+/* Origin-covariant charged-basin dipole D_A = d_raw + Q_A e_o under rotor T_{-Y0} = 1 + 0.5 Y0 ^ e_inf */
+QTAIM_API int32_t qtaim_covariant_dipole44(
+    const double *d_raw3,
+    double Q_net,
+    const double *shift_Y3,
+    qtaim_mv44 *D_orig_out,
+    qtaim_mv44 *D_shifted_out,
+    double *d_shifted3_out);
+
+/* Madelung-Takabayasi-Hestenes 4c polar spinor decomposition in G_{1,3,0}^+ (zero _Complex):
+ * proves Gamma_e = J^0 = |psi_L|^2 + |psi_S|^2 > 0 even at the beta = pi/2 Klein horizon (sigma = 0). */
+QTAIM_API int32_t qtaim_dirac_polar_mth(
+    const double *spinor_even8,
+    double *gamma_osm_out,
+    double *sigma_bar_out,
+    double *omega_ps_out,
+    double *rho0_out,
+    double *beta_yt_out,
+    double *current4_out,
+    double *rotor_even8_out);
+
+/* Auto-telescoping Compton Erf-Maxwell kernel & Furry POVM skin (lambda_C = 0 -> sharp L_BO Bader) */
+QTAIM_API double  qtaim_resolve_horizon_lambda_c(int32_t horizon_mode, uint32_t plugin_caps, double c_au);
+QTAIM_API int32_t qtaim_compton_erf_coulomb(double r, double lambda_c, double *phi_out, double *e_rad_out);
+QTAIM_API double  qtaim_compton_povm_weight(double s_signed, double mean_curv_H, double lambda_c);
+
+/* Tagged XC metadata & dual static/DSO sector-plugin loaders (dlopen / LoadLibraryA) */
+QTAIM_API int32_t qtaim_wfn_set_xc_metadata(qtaim_wfn *wfn, int32_t xc_tier, double trunc_residual, double lambda_c);
+QTAIM_API int32_t qtaim_wfn_xc_info(const qtaim_wfn *wfn, int32_t *xc_tier_out, double *trunc_residual_out, double *lambda_c_out);
+QTAIM_API qtaim_wfn *qtaim_wfn_from_sector_plugin(qtaim_ctx *ctx, const qtaim_sector_plugin *plugin, int32_t *status_out);
+QTAIM_API qtaim_plugin_dso *qtaim_plugin_load_dso(const char *dso_path, const char *init_symbol, qtaim_sector_plugin *plugin_out, int32_t *status_out);
+QTAIM_API void    qtaim_plugin_unload_dso(qtaim_plugin_dso *dso, qtaim_sector_plugin *plugin_inout);
 
 #ifdef __cplusplus
 }

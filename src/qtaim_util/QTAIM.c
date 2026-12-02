@@ -56,6 +56,9 @@
 #  include <process.h>
 #else
 #  include <pthread.h>
+#  if !defined(QTAIM_DISABLE_DLOPEN)
+#    include <dlfcn.h>
+#  endif
 #endif
 
 #ifdef QTAIM_AMALGAMATED_TU
@@ -123,6 +126,9 @@ struct qtaim_wfn {
     double   ext_efield[3];
     double   ext_bfield[3];
     double   c_light;
+    int32_t  xc_tier;
+    double   xc_trunc_residual;
+    double   horizon_lambda_c;
 
     /* Cumulant modes & precompressed Hermite-Maxwell buffers (mode 0 = dm1_ao, 1..n_xc = cumulant) */
     int32_t  n_xc_modes;
@@ -132,6 +138,11 @@ struct qtaim_wfn {
     int32_t  n_hcenters;
     qtaim_hermite_ctr *hcenters;
     double  *herm_coeffs;
+
+    /* Cached interatomic mirror zero-flux planes (CONVENTIONS.md Section 5.2): (r - mirror_cbar) . n_m = 0 */
+    int32_t  n_mirror_planes;
+    double   mirror_cbar[3];
+    double   mirror_normals[16][3];
 };
 
 /* Inline combinatorics & Boys function shared across modules */
@@ -207,6 +218,8 @@ QTAIM_INTERNAL int     qtaim_inv3x3(const double M[9], double inv[9]);
 QTAIM_INTERNAL void    qtaim_md_1d_gen(int la, int lb, double p, double PA, double PB, double kab, double E[7][7][14]);
 QTAIM_INTERNAL void    qtaim_hermite_coulomb_R0(int L_top, double p, double X_PC, double Y_PC, double Z_PC, double *R0_out);
 QTAIM_INTERNAL int32_t qtaim_wfn_rebuild_hermite(qtaim_wfn *wfn);
+QTAIM_INTERNAL int     qtaim_check_mol_op(const qtaim_wfn *wfn, const double cbar[3], const double R[9], int32_t *atom_perm_out);
+QTAIM_INTERNAL void    qtaim_wfn_detect_mirror_planes(qtaim_wfn *wfn);
 QTAIM_INTERNAL void    qtaim_eval_density_point_buf(
     const qtaim_wfn *wfn,
     const double *xyz,
@@ -1420,6 +1433,7 @@ QTAIM_INTERNAL int32_t qtaim_wfn_rebuild_hermite(qtaim_wfn *wfn)
     wfn->hcenters = ctrs;
     wfn->herm_coeffs = hcoeffs;
     wfn->herm_dirty = 0;
+    qtaim_wfn_detect_mirror_planes(wfn);
     return QTAIM_OK;
 }
 
@@ -1572,6 +1586,8 @@ int32_t qtaim_wfn_set_cumulant_modes(
 int32_t qtaim_wfn_set_1e_exact_cumulant(qtaim_wfn *wfn)
 {
     if (!wfn) return QTAIM_ERR_ARG;
+    wfn->xc_tier = QTAIM_XC_NONE;
+    wfn->xc_trunc_residual = 0.0;
     double lam = -1.0;
     return qtaim_wfn_set_cumulant_modes(wfn, 1, &lam, wfn->dm1_ao);
 }
@@ -1579,6 +1595,8 @@ int32_t qtaim_wfn_set_1e_exact_cumulant(qtaim_wfn *wfn)
 int32_t qtaim_wfn_set_rhf_exchange_cumulant(qtaim_wfn *wfn)
 {
     if (!wfn) return QTAIM_ERR_ARG;
+    wfn->xc_tier = QTAIM_XC_HF_EXCHANGE;
+    wfn->xc_trunc_residual = 0.0;
     int32_t n_occ = 0;
     for (int32_t i = 0; i < wfn->n_no; ++i) {
         if (wfn->no_occ[i] > 1e-10) ++n_occ;
@@ -1636,6 +1654,8 @@ int32_t qtaim_wfn_set_active_2rdm(
     if (!wfn || n_inact < 0 || n_act < 0 || (n_act > 0 && (!rdm1_act || !rdm2_act_chem))) {
         return QTAIM_ERR_ARG;
     }
+    wfn->xc_tier = QTAIM_XC_EXACT_2RDM;
+    wfn->xc_trunc_residual = 0.0;
     const double *C_mo = ref_mo_C ? ref_mo_C : wfn->no_C;
     size_t nao = (size_t)wfn->nao;
 
@@ -2645,7 +2665,9 @@ static int32_t qtaim_basin_owner(const qtaim_wfn *wfn, const double pt_in[3], do
 {
     if (wfn->n_atoms <= 1) return 0;
     double cur[3] = {pt_in[0], pt_in[1], pt_in[2]};
-    for (int step = 0; step < 180; ++step) {
+    double rho_cur = 0.0, g1[3] = {0.0}, g2[3] = {0.0};
+    qtaim_eval_density_point_buf(wfn, cur, 1, ao_scratch, &rho_cur, g1, NULL, NULL, NULL, NULL);
+    for (int step = 0; step < 260; ++step) {
         double min_d = 1e30;
         int32_t min_a = 0;
         for (int32_t a = 0; a < wfn->n_atoms; ++a) {
@@ -2656,23 +2678,53 @@ static int32_t qtaim_basin_owner(const qtaim_wfn *wfn, const double pt_in[3], do
             if (d < min_d) { min_d = d; min_a = a; }
         }
         if (min_d < 0.12) return min_a;
-        double g1[3], g2[3];
-        qtaim_eval_density_point_buf(wfn, cur, 1, ao_scratch, NULL, g1, NULL, NULL, NULL, NULL);
         double gn1 = sqrt(g1[0] * g1[0] + g1[1] * g1[1] + g1[2] * g1[2]);
         if (gn1 < 1e-13) return min_a;
-        double sl = (0.35 * min_d < 0.18) ? (0.35 * min_d) : 0.18;
-        double mid[3] = {
-            cur[0] + 0.5 * sl * (g1[0] / gn1),
-            cur[1] + 0.5 * sl * (g1[1] / gn1),
-            cur[2] + 0.5 * sl * (g1[2] / gn1)
-        };
+        double sl = (0.35 * min_d < 0.25) ? (0.35 * min_d) : 0.25;
+        double ux = g1[0] / gn1, uy = g1[1] / gn1, uz = g1[2] / gn1;
+        double mid[3] = {cur[0] + 0.5 * sl * ux, cur[1] + 0.5 * sl * uy, cur[2] + 0.5 * sl * uz};
         qtaim_eval_density_point_buf(wfn, mid, 1, ao_scratch, NULL, g2, NULL, NULL, NULL, NULL);
         double gn2 = sqrt(g2[0] * g2[0] + g2[1] * g2[1] + g2[2] * g2[2]);
-        if (gn2 > 1e-13) {
-            cur[0] += sl * (g2[0] / gn2); cur[1] += sl * (g2[1] / gn2); cur[2] += sl * (g2[2] / gn2);
-        } else {
-            cur[0] += sl * (g1[0] / gn1); cur[1] += sl * (g1[1] / gn1); cur[2] += sl * (g1[2] / gn1);
+        double dx_dir = (gn2 > 1e-13 && (g2[0]*ux + g2[1]*uy + g2[2]*uz) > 0.0) ? (g2[0] / gn2) : ux;
+        double dy_dir = (gn2 > 1e-13 && (g2[0]*ux + g2[1]*uy + g2[2]*uz) > 0.0) ? (g2[1] / gn2) : uy;
+        double dz_dir = (gn2 > 1e-13 && (g2[0]*ux + g2[1]*uy + g2[2]*uz) > 0.0) ? (g2[2] / gn2) : uz;
+
+        /* Enforce monotonic ascent without stepping past critical-point summits or mirror zero-flux planes */
+        int accepted = 0;
+        for (int bt = 0; bt < 24; ++bt) {
+            double cand[3] = {cur[0] + sl * dx_dir, cur[1] + sl * dy_dir, cur[2] + sl * dz_dir};
+            int crossed_mirror = 0;
+            for (int32_t im = 0; im < wfn->n_mirror_planes; ++im) {
+                const double *nm = wfn->mirror_normals[im];
+                double s0 = (pt_in[0] - wfn->mirror_cbar[0]) * nm[0]
+                          + (pt_in[1] - wfn->mirror_cbar[1]) * nm[1]
+                          + (pt_in[2] - wfn->mirror_cbar[2]) * nm[2];
+                if (fabs(s0) > 1e-13) {
+                    double sc = (cand[0] - wfn->mirror_cbar[0]) * nm[0]
+                              + (cand[1] - wfn->mirror_cbar[1]) * nm[1]
+                              + (cand[2] - wfn->mirror_cbar[2]) * nm[2];
+                    if (s0 * sc <= 0.0) {
+                        crossed_mirror = 1;
+                        break;
+                    }
+                }
+            }
+            if (!crossed_mirror) {
+                double rho_cand = 0.0, g_cand[3] = {0.0};
+                qtaim_eval_density_point_buf(wfn, cand, 1, ao_scratch, &rho_cand, g_cand, NULL, NULL, NULL, NULL);
+                double g_proj = g_cand[0] * dx_dir + g_cand[1] * dy_dir + g_cand[2] * dz_dir;
+                if (rho_cand > rho_cur && g_proj >= 0.0) {
+                    cur[0] = cand[0]; cur[1] = cand[1]; cur[2] = cand[2];
+                    rho_cur = rho_cand;
+                    g1[0] = g_cand[0]; g1[1] = g_cand[1]; g1[2] = g_cand[2];
+                    accepted = 1;
+                    break;
+                }
+            }
+            dx_dir = ux; dy_dir = uy; dz_dir = uz;
+            sl *= 0.5;
         }
+        if (!accepted) return min_a;
     }
     double min_d = 1e30;
     int32_t min_a = 0;
@@ -3030,7 +3082,7 @@ static void qtaim_prim_1e_triple(
     double sx = Ex[lxa][lxb][0];
     double sy = Ey[lya][lyb][0];
     double sz = Ez[lza][lzb][0];
-    *s_val = w_ab * sp3 * sx * sy * sz;
+    if (s_val) *s_val = w_ab * sp3 * sx * sy * sz;
 
     if (t_val) {
         double tx = beta * (double)(2 * lxb + 1) * sx - 2.0 * beta * beta * Ex[lxa][lxb + 2][0]
@@ -3407,6 +3459,7 @@ int32_t qtaim_wfn_set_edf_primitives(
     }
     wfn->edf_terms = et;
     wfn->n_edf = n_edf;
+    qtaim_wfn_detect_mirror_planes(wfn);
     return QTAIM_OK;
 }
 
@@ -3478,10 +3531,10 @@ static double qtaim_check_mo_orthonormality(const qtaim_wfn *wfn)
     return max_err;
 }
 
-/* Attempt lexicographic f-shell (10-component) or d-shell (6-component) permutation repair if ortho_err > 1e-5 */
+/* Attempt lexicographic f-shell (10-component) or d-shell (6-component) permutation repair if ortho_err > 1e-6 */
 static int32_t qtaim_try_third_party_shell_repair(qtaim_wfn *wfn, double *ortho_err_inout)
 {
-    if (*ortho_err_inout <= 1e-5) {
+    if (*ortho_err_inout <= 1e-6) {
         return 0;
     }
     /* Lexicographic f-shell order (xxx, xxy, xxz, xyy, xyz, xzz, yyy, yyz, yzz, zzz) mapped to Keith 11..20 */
@@ -3536,7 +3589,7 @@ static int32_t qtaim_try_third_party_shell_repair(qtaim_wfn *wfn, double *ortho_
 
     if (changed) {
         double new_err = qtaim_check_mo_orthonormality(wfn);
-        if (new_err < 0.1 * (*ortho_err_inout) && new_err < 1e-5) {
+        if (new_err < 0.1 * (*ortho_err_inout) && new_err < 1e-8) {
             *ortho_err_inout = new_err;
             qtaim_wfn_rebuild_hermite(wfn);
             free(backup);
@@ -3958,7 +4011,7 @@ qtaim_wfn *qtaim_wfn_load_file(
     const char *s_typ = qtaim_find_xml_tag(buf, "<Primitive Types>");
     const char *s_exp = qtaim_find_xml_tag(buf, "<Primitive Exponents>");
     const char *s_occ = qtaim_find_xml_tag(buf, "<Molecular Orbital Occupation Numbers>");
-    const char *s_moc = (n_mo != n_mo_occ && p_ext_cf)
+    const char *s_moc = (p_ext_mo && p_ext_cf && p_ss_rdm)
         ? p_ext_cf
         : qtaim_find_xml_tag(buf, "<Molecular Orbital Primitive Coefficients>");
 
@@ -4318,8 +4371,37 @@ int32_t qtaim_wfn_write_wfx3(const qtaim_wfn *wfn, const char *path)
         fprintf(fp, " %d %d %d\n", lxyz[3 * i + 0], lxyz[3 * i + 1], lxyz[3 * i + 2]);
     }
     fprintf(fp, "</Primitive Exponents Lx Ly Lz>\n");
-    if (wfn->n_edf > 0) {
+    if (wfn->n_edf > 0 && wfn->edf_terms) {
         fprintf(fp, "<Number of EDF Primitives>\n %d\n</Number of EDF Primitives>\n", wfn->n_edf);
+        fprintf(fp, "<EDF Primitive Centers>\n");
+        for (int32_t i = 0; i < wfn->n_edf; ++i) {
+            int32_t best_a = 0;
+            double best_d2 = 1e300;
+            for (int32_t a = 0; a < wfn->n_atoms; ++a) {
+                double dx = wfn->edf_terms[i].center[0] - wfn->atom_xyz[3 * a + 0];
+                double dy = wfn->edf_terms[i].center[1] - wfn->atom_xyz[3 * a + 1];
+                double dz = wfn->edf_terms[i].center[2] - wfn->atom_xyz[3 * a + 2];
+                double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < best_d2) { best_d2 = d2; best_a = a; }
+            }
+            fprintf(fp, " %d%s", best_a + 1, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
+        }
+        fprintf(fp, "</EDF Primitive Centers>\n<EDF Primitive Types>\n");
+        for (int32_t i = 0; i < wfn->n_edf; ++i) {
+            int32_t kt = qtaim_lxyz_to_keith_type(
+                wfn->edf_terms[i].exp_xyz[0], wfn->edf_terms[i].exp_xyz[1], wfn->edf_terms[i].exp_xyz[2]);
+            if (kt <= 0) kt = 1;
+            fprintf(fp, " %d%s", kt, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
+        }
+        fprintf(fp, "</EDF Primitive Types>\n<EDF Primitive Exponents>\n");
+        for (int32_t i = 0; i < wfn->n_edf; ++i) {
+            fprintf(fp, " %.15e%s", wfn->edf_terms[i].alpha, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
+        }
+        fprintf(fp, "</EDF Primitive Exponents>\n<EDF Primitive Coefficients>\n");
+        for (int32_t i = 0; i < wfn->n_edf; ++i) {
+            fprintf(fp, " %.15e%s", wfn->edf_terms[i].coeff, (i % 5 == 4 || i == wfn->n_edf - 1) ? "\n" : "");
+        }
+        fprintf(fp, "</EDF Primitive Coefficients>\n");
     }
     fprintf(fp, "<End of WFX File>\n");
     fclose(fp);
@@ -4495,7 +4577,7 @@ qtaim_wfn *qtaim_wfn_from_caveman(
     qtaim_md_int1e(seed, S, T, V);
     for (size_t k = 0; k < nn; ++k) H[k] = T[k] + V[k];
 
-    /* Scale-relative Lowdin canonical orthogonalizer X = S^{-1/2} (Principle 6) */
+    /* Scale-relative Loewdin canonical orthogonalizer X = S^{-1/2} (Principle 6) */
     qtaim_dsyev(nao, S, s_ev, Us);
     double s_max = (s_ev[nao - 1] > 0.0) ? s_ev[nao - 1] : 1.0;
     for (int32_t i = 0; i < nao; ++i) {
@@ -4638,7 +4720,7 @@ qtaim_wfn *qtaim_wfn_from_caveman(
 
 /* Test whether orthogonal reflection/inversion matrix R[9] about centroid cbar[3]
  * maps the nuclear framework and electron density onto itself within 1e-10. */
-static int qtaim_check_mol_op(
+QTAIM_INTERNAL int qtaim_check_mol_op(
     const qtaim_wfn *wfn,
     const double cbar[3],
     const double R[9],
@@ -4689,6 +4771,78 @@ static int qtaim_check_mol_op(
     }
     free(scratch);
     return ok;
+}
+
+QTAIM_INTERNAL void qtaim_wfn_detect_mirror_planes(qtaim_wfn *wfn)
+{
+    if (!wfn) return;
+    wfn->n_mirror_planes = 0;
+    wfn->mirror_cbar[0] = 0.0;
+    wfn->mirror_cbar[1] = 0.0;
+    wfn->mirror_cbar[2] = 0.0;
+    if (wfn->n_atoms <= 1) return;
+
+    int32_t nat = wfn->n_atoms;
+    for (int32_t a = 0; a < nat; ++a) {
+        wfn->mirror_cbar[0] += wfn->atom_xyz[3 * a + 0] / (double)nat;
+        wfn->mirror_cbar[1] += wfn->atom_xyz[3 * a + 1] / (double)nat;
+        wfn->mirror_cbar[2] += wfn->atom_xyz[3 * a + 2] / (double)nat;
+    }
+
+    int32_t *perm = (int32_t *)malloc((size_t)nat * sizeof(int32_t));
+    if (!perm) return;
+
+    double cand_n[64][3];
+    int n_cand = 3;
+    cand_n[0][0] = 1.0; cand_n[0][1] = 0.0; cand_n[0][2] = 0.0;
+    cand_n[1][0] = 0.0; cand_n[1][1] = 1.0; cand_n[1][2] = 0.0;
+    cand_n[2][0] = 0.0; cand_n[2][1] = 0.0; cand_n[2][2] = 1.0;
+
+    for (int32_t a = 0; a < nat && n_cand < 64; ++a) {
+        for (int32_t b = a + 1; b < nat && n_cand < 64; ++b) {
+            if (fabs(wfn->atomic_Z[a] - wfn->atomic_Z[b]) > 1e-8) continue;
+            double dx = wfn->atom_xyz[3 * b + 0] - wfn->atom_xyz[3 * a + 0];
+            double dy = wfn->atom_xyz[3 * b + 1] - wfn->atom_xyz[3 * a + 1];
+            double dz = wfn->atom_xyz[3 * b + 2] - wfn->atom_xyz[3 * a + 2];
+            double dn = sqrt(dx * dx + dy * dy + dz * dz);
+            if (dn <= 1e-6) continue;
+            dx /= dn; dy /= dn; dz /= dn;
+            int dup = 0;
+            for (int k = 0; k < n_cand; ++k) {
+                double dot = fabs(dx * cand_n[k][0] + dy * cand_n[k][1] + dz * cand_n[k][2]);
+                if (dot > 1.0 - 1e-8) { dup = 1; break; }
+            }
+            if (!dup) {
+                cand_n[n_cand][0] = dx;
+                cand_n[n_cand][1] = dy;
+                cand_n[n_cand][2] = dz;
+                ++n_cand;
+            }
+        }
+    }
+
+    for (int k = 0; k < n_cand && wfn->n_mirror_planes < 16; ++k) {
+        double nx = cand_n[k][0], ny = cand_n[k][1], nz = cand_n[k][2];
+        double R[9] = {
+            1.0 - 2.0 * nx * nx,      -2.0 * nx * ny,      -2.0 * nx * nz,
+                 -2.0 * ny * nx, 1.0 - 2.0 * ny * ny,      -2.0 * ny * nz,
+                 -2.0 * nz * nx,      -2.0 * nz * ny, 1.0 - 2.0 * nz * nz
+        };
+        if (qtaim_check_mol_op(wfn, wfn->mirror_cbar, R, perm)) {
+            int swaps_atoms = 0;
+            for (int32_t a = 0; a < nat; ++a) {
+                if (perm[a] != a) { swaps_atoms = 1; break; }
+            }
+            if (swaps_atoms) {
+                int32_t id = wfn->n_mirror_planes++;
+                wfn->mirror_normals[id][0] = nx;
+                wfn->mirror_normals[id][1] = ny;
+                wfn->mirror_normals[id][2] = nz;
+            }
+        }
+    }
+
+    free(perm);
 }
 
 /* Internal single-atom ray integration helper exposed from QTAIM.c */
@@ -5101,7 +5255,7 @@ static void qtaim_gto_sp_1e(
     *t_out = pref * (t1d[0] * s1d[1] * s1d[2] + s1d[0] * t1d[1] * s1d[2] + s1d[0] * s1d[1] * t1d[2]);
 }
 
-/* Lowdin S(k)^{-1/2} generalized Hermitian Bloch band solver without _Complex */
+/* Loewdin S(k)^{-1/2} generalized Hermitian Bloch band solver without _Complex */
 static int32_t qtaim_solve_bloch_k(
     int32_t nb,
     const double *S_re, const double *S_im,
@@ -6018,30 +6172,30 @@ static double qtaim_bcc_ws_radius(double a, const double dir[3])
     return (r100 < r111) ? r100 : r111;
 }
 
-/* Steepest-ascent periodic basin owner for Rock-Salt LiH (returns 0 for Li, 1 for H) */
-static int32_t qtaim_lih_cryst_owner(const qtaim_crystal *cr, const double pt_in[3])
+/* Steepest-ascent periodic basin test for a specific Rock-Salt LiH nucleus at ctr[3]
+ * (distinguishes ctr from periodic images ctr + R so H basins never bleed into neighboring H' images) */
+static int32_t qtaim_lih_belongs_to_center(const qtaim_crystal *cr, const double ctr[3], const double pt_in[3])
 {
     double a = cr->a_bohr;
     double h = 0.5 * a;
     double cur[3] = {pt_in[0], pt_in[1], pt_in[2]};
-    for (int st = 0; st < 120; ++st) {
-        /* Map cur modulo cubic lattice a into [-a/2, a/2]^3; in Fm-3m:
-         * Li sits at (i+j+k) even multiples of a/2; H sits at (i+j+k) odd multiples of a/2! */
+    for (int st = 0; st < 140; ++st) {
         int32_t ix = (int32_t)llround(cur[0] / h);
         int32_t iy = (int32_t)llround(cur[1] / h);
         int32_t iz = (int32_t)llround(cur[2] / h);
-        double dx = cur[0] - (double)ix * h;
-        double dy = cur[1] - (double)iy * h;
-        double dz = cur[2] - (double)iz * h;
+        double sx = (double)ix * h, sy = (double)iy * h, sz = (double)iz * h;
+        double dx = cur[0] - sx, dy = cur[1] - sy, dz = cur[2] - sz;
         double d = sqrt(dx * dx + dy * dy + dz * dz);
         if (d < 0.14) {
-            return (((ix + iy + iz) & 1) == 0) ? 0 : 1;
+            double c_dist2 = (sx - ctr[0])*(sx - ctr[0]) + (sy - ctr[1])*(sy - ctr[1]) + (sz - ctr[2])*(sz - ctr[2]);
+            return (c_dist2 < 1e-6) ? 1 : 0;
         }
         double g1[3], g2[3];
         qtaim_crystal_eval_point(cr, cur, 1, NULL, g1, NULL, NULL, NULL, NULL);
         double gn1 = sqrt(g1[0] * g1[0] + g1[1] * g1[1] + g1[2] * g1[2]);
         if (gn1 < 1e-12) {
-            return (((ix + iy + iz) & 1) == 0) ? 0 : 1;
+            double c_dist2 = (sx - ctr[0])*(sx - ctr[0]) + (sy - ctr[1])*(sy - ctr[1]) + (sz - ctr[2])*(sz - ctr[2]);
+            return (c_dist2 < 1e-6) ? 1 : 0;
         }
         double sl = (0.35 * d < 0.16) ? (0.35 * d) : 0.16;
         double mid[3] = {
@@ -6061,28 +6215,29 @@ static int32_t qtaim_lih_cryst_owner(const qtaim_crystal *cr, const double pt_in
             cur[2] += sl * (g1[2] / gn1);
         }
     }
-    int32_t ix = (int32_t)llround(cur[0] / h);
-    int32_t iy = (int32_t)llround(cur[1] / h);
-    int32_t iz = (int32_t)llround(cur[2] / h);
-    return (((ix + iy + iz) & 1) == 0) ? 0 : 1;
+    double sx = (double)llround(cur[0] / h) * h;
+    double sy = (double)llround(cur[1] / h) * h;
+    double sz = (double)llround(cur[2] / h) * h;
+    double c_dist2 = (sx - ctr[0])*(sx - ctr[0]) + (sy - ctr[1])*(sy - ctr[1]) + (sz - ctr[2])*(sz - ctr[2]);
+    return (c_dist2 < 1e-6) ? 1 : 0;
 }
 
 static double qtaim_lih_ray_radius(const qtaim_crystal *cr, int32_t atom_id, const double dir[3])
 {
     double a = cr->a_bohr;
     const double *ctr = &cr->atom_pos[3 * atom_id];
-    double lo = 0.20, hi = 0.68 * a;
-    static const double fracs[7] = {0.14, 0.22, 0.30, 0.38, 0.48, 0.58, 0.68};
+    double lo = 0.16, hi = 0.55 * a;
+    static const double fracs[7] = {0.14, 0.20, 0.27, 0.34, 0.41, 0.48, 0.55};
     for (int k = 0; k < 7; ++k) {
         double r = fracs[k] * a;
         double pt[3] = {ctr[0] + r * dir[0], ctr[1] + r * dir[1], ctr[2] + r * dir[2]};
-        if (qtaim_lih_cryst_owner(cr, pt) == atom_id) lo = r;
+        if (qtaim_lih_belongs_to_center(cr, ctr, pt)) lo = r;
         else { hi = r; break; }
     }
     for (int it = 0; it < 18; ++it) {
         double mid = 0.5 * (lo + hi);
         double pt[3] = {ctr[0] + mid * dir[0], ctr[1] + mid * dir[1], ctr[2] + mid * dir[2]};
-        if (qtaim_lih_cryst_owner(cr, pt) == atom_id) lo = mid;
+        if (qtaim_lih_belongs_to_center(cr, ctr, pt)) lo = mid;
         else hi = mid;
     }
     return 0.5 * (lo + hi);
@@ -6230,4 +6385,617 @@ int32_t qtaim_crystal_integrate_cell_flat(
 
 
 /* ==================== END src/qtaim_sym_crystal.c ==================== */
+
+/* ==================== BEGIN src/qtaim_ga44_plugin.c ==================== */
+/*
+ * qtaim_ga44_plugin.c -- G_{4+M_F,4+M_F,0|M_B,M_B} Schwinger-Bader Core,
+ *                       Isomorphic 3x3 Dyadic <-> G_{3,3,0}^+ Witt Bridge,
+ *                       Faraday Maxwell Stress, MTH 4c Polar Spinor Horizon,
+ *                       Auto-Telescoping Compton POVM, & Sector Plugin Loader
+ *
+ * Implements CONVENTIONS.md Section 6:
+ *   - West-Coast G_{4,4,0} (+1,-1,-1,-1, +1,-1, +1,+1), dim = 256 (zero _Complex, zero VLAs)
+ *   - Conformal G_{1,1,0} null Witt pair e_o = 0.5*(g_4 + g_5), e_inf = g_5 - g_4,
+ *     and Bader virial dilation bivector D_vir = e_o ^ e_inf = g_4 ^ g_5 (D_vir^2 = +1)
+ *   - Bijective 3x3 Gibbs dyadic <-> Grade-2 Witt bivector B_M = 0.5 * sum M_{ij} (w_i ^ w^j)
+ *     satisfying [B_A, B_B] == B_{[A, B]} and exact trace recovery
+ *   - Faraday bivector F = E + c I_4 B and Maxwell stress sandwich -F v F / (8*pi)
+ *   - Madelung-Takabayasi-Hestenes 4c polar spinor decomposition proving
+ *     Gamma_e = J^0 = |psi_L|^2 + |psi_S|^2 > 0 even at beta = pi/2 (sigma = 0)
+ *   - Auto-telescoping Compton Erf-Maxwell & Furry POVM (lambda_C = 0 on L_BO; 1/c on L_chem)
+ *   - Dual in-process + runtime DSO (dlopen / LoadLibraryA) osp(2M_F|2M_B) sector plugins
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+
+/* West-Coast G_{4,4,0} generator squares:
+ *   g_0..g_3 : (+1, -1, -1, -1)  [Spacetime G_{1,3,0}]
+ *   g_4..g_5 : (+1, -1)          [Conformal G_{1,1,0}: e_o, e_inf, D_vir = g_4 ^ g_5]
+ *   g_6..g_7 : (+1, +1)          [Completes G_{3,3,0} Witt pairs with (g_1,g_2,g_3) & (g_4,g_6,g_7)] */
+static const int32_t k_ga44_sig[8] = { +1, -1, -1, -1, +1, -1, +1, +1 };
+
+static inline int qtaim_popcnt8(uint32_t x)
+{
+    int c = 0;
+    uint32_t v = x & 0xFFu;
+    while (v) {
+        c += (int)(v & 1u);
+        v >>= 1u;
+    }
+    return c;
+}
+
+/* Sign of basis blade product E_a * E_b = sign(a, b) * E_{a ^ b} in West-Coast G_{4,4,0} */
+static inline int qtaim_ga44_blade_sign(uint32_t a, uint32_t b)
+{
+    int swaps = 0;
+    for (int i = 0; i < 8; ++i) {
+        if ((b >> i) & 1u) {
+            /* Count set bits in 'a' strictly above bit i */
+            swaps += qtaim_popcnt8(a >> (i + 1));
+        }
+    }
+    int s = (swaps & 1) ? -1 : +1;
+    uint32_t common = a & b;
+    for (int i = 0; i < 8; ++i) {
+        if ((common >> i) & 1u) {
+            s *= (int)k_ga44_sig[i];
+        }
+    }
+    return s;
+}
+
+int32_t qtaim_ga44_metric_sig(int32_t *sig_out8)
+{
+    if (!sig_out8) return QTAIM_ERR_ARG;
+    for (int i = 0; i < 8; ++i) sig_out8[i] = k_ga44_sig[i];
+    return QTAIM_OK;
+}
+
+void qtaim_mv44_zero(qtaim_mv44 *out)
+{
+    if (out) memset(out->c, 0, sizeof(out->c));
+}
+
+void qtaim_mv44_scalar(double s, qtaim_mv44 *out)
+{
+    if (!out) return;
+    memset(out->c, 0, sizeof(out->c));
+    out->c[0] = s;
+}
+
+int32_t qtaim_mv44_blade(uint32_t mask, double coeff, qtaim_mv44 *out)
+{
+    if (!out || mask >= QTAIM_GA44_DIM) return QTAIM_ERR_ARG;
+    memset(out->c, 0, sizeof(out->c));
+    out->c[mask] = coeff;
+    return QTAIM_OK;
+}
+
+int32_t qtaim_mv44_gp(const qtaim_mv44 *A, const qtaim_mv44 *B, qtaim_mv44 *out)
+{
+    if (!A || !B || !out) return QTAIM_ERR_ARG;
+    qtaim_mv44 res;
+    memset(res.c, 0, sizeof(res.c));
+    for (uint32_t a = 0; a < QTAIM_GA44_DIM; ++a) {
+        double ca = A->c[a];
+        if (ca == 0.0) continue;
+        for (uint32_t b = 0; b < QTAIM_GA44_DIM; ++b) {
+            double cb = B->c[b];
+            if (cb == 0.0) continue;
+            res.c[a ^ b] += (double)qtaim_ga44_blade_sign(a, b) * ca * cb;
+        }
+    }
+    *out = res;
+    return QTAIM_OK;
+}
+
+int32_t qtaim_mv44_wedge(const qtaim_mv44 *A, const qtaim_mv44 *B, qtaim_mv44 *out)
+{
+    if (!A || !B || !out) return QTAIM_ERR_ARG;
+    qtaim_mv44 res;
+    memset(res.c, 0, sizeof(res.c));
+    for (uint32_t a = 0; a < QTAIM_GA44_DIM; ++a) {
+        double ca = A->c[a];
+        if (ca == 0.0) continue;
+        for (uint32_t b = 0; b < QTAIM_GA44_DIM; ++b) {
+            if ((a & b) != 0u) continue;
+            double cb = B->c[b];
+            if (cb == 0.0) continue;
+            res.c[a ^ b] += (double)qtaim_ga44_blade_sign(a, b) * ca * cb;
+        }
+    }
+    *out = res;
+    return QTAIM_OK;
+}
+
+/* Dorst left contraction A _| B: grade(a ^ b) == grade(b) - grade(a), i.e., (a & b) == a */
+int32_t qtaim_mv44_lcontract(const qtaim_mv44 *A, const qtaim_mv44 *B, qtaim_mv44 *out)
+{
+    if (!A || !B || !out) return QTAIM_ERR_ARG;
+    qtaim_mv44 res;
+    memset(res.c, 0, sizeof(res.c));
+    for (uint32_t a = 0; a < QTAIM_GA44_DIM; ++a) {
+        double ca = A->c[a];
+        if (ca == 0.0) continue;
+        for (uint32_t b = 0; b < QTAIM_GA44_DIM; ++b) {
+            if ((a & b) != a) continue;
+            double cb = B->c[b];
+            if (cb == 0.0) continue;
+            res.c[a ^ b] += (double)qtaim_ga44_blade_sign(a, b) * ca * cb;
+        }
+    }
+    *out = res;
+    return QTAIM_OK;
+}
+
+int32_t qtaim_mv44_reverse(const qtaim_mv44 *A, qtaim_mv44 *out)
+{
+    if (!A || !out) return QTAIM_ERR_ARG;
+    qtaim_mv44 res;
+    for (uint32_t a = 0; a < QTAIM_GA44_DIM; ++a) {
+        int g = qtaim_popcnt8(a);
+        double s = (((g * (g - 1)) / 2) & 1) ? -1.0 : +1.0;
+        res.c[a] = s * A->c[a];
+    }
+    *out = res;
+    return QTAIM_OK;
+}
+
+int32_t qtaim_mv44_commutator(const qtaim_mv44 *A, const qtaim_mv44 *B, qtaim_mv44 *out)
+{
+    if (!A || !B || !out) return QTAIM_ERR_ARG;
+    qtaim_mv44 ab, ba;
+    qtaim_mv44_gp(A, B, &ab);
+    qtaim_mv44_gp(B, A, &ba);
+    for (int i = 0; i < QTAIM_GA44_DIM; ++i) out->c[i] = ab.c[i] - ba.c[i];
+    return QTAIM_OK;
+}
+
+int32_t qtaim_mv44_null_conformal(
+    qtaim_mv44 *eo_out,
+    qtaim_mv44 *einf_out,
+    qtaim_mv44 *dvir_out)
+{
+    qtaim_mv44 eo, einf, dvir;
+    qtaim_mv44_zero(&eo);
+    qtaim_mv44_zero(&einf);
+    eo.c[1u << 4]   =  0.5;
+    eo.c[1u << 5]   =  0.5;
+    einf.c[1u << 4] = -1.0;
+    einf.c[1u << 5] =  1.0;
+    qtaim_mv44_wedge(&eo, &einf, &dvir);
+    if (eo_out)   *eo_out   = eo;
+    if (einf_out) *einf_out = einf;
+    if (dvir_out) *dvir_out = dvir;
+    return QTAIM_OK;
+}
+
+/* Helper: build 3 Witt null pairs (w_i, w^i) in G_{3,3,0} subset G_{4,4,0}
+ * pairing spatial minus (g_1, g_2, g_3) with plus (g_4, g_6, g_7):
+ *   w_i = (p_i + g_i) / sqrt(2),   w^i = (p_i - g_i) / sqrt(2),   w_i . w^j = +delta_i^j */
+static void qtaim_build_witt33_pairs(qtaim_mv44 w_dn[3], qtaim_mv44 w_up[3])
+{
+    static const uint32_t m_bit[3] = { 1u << 1, 1u << 2, 1u << 3 };
+    static const uint32_t p_bit[3] = { 1u << 4, 1u << 6, 1u << 7 };
+    const double inv_rt2 = 0.70710678118654752440;
+    for (int i = 0; i < 3; ++i) {
+        qtaim_mv44_zero(&w_dn[i]);
+        qtaim_mv44_zero(&w_up[i]);
+        w_dn[i].c[p_bit[i]] =  inv_rt2;
+        w_dn[i].c[m_bit[i]] =  inv_rt2;
+        w_up[i].c[p_bit[i]] =  inv_rt2;
+        w_up[i].c[m_bit[i]] = -inv_rt2;
+    }
+}
+
+int32_t qtaim_dyadic3x3_to_witt44(const double *M9, qtaim_mv44 *B_out)
+{
+    if (!M9 || !B_out) return QTAIM_ERR_ARG;
+    qtaim_mv44 w_dn[3], w_up[3], acc, wij;
+    qtaim_build_witt33_pairs(w_dn, w_up);
+    qtaim_mv44_zero(&acc);
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            double mij = 0.5 * M9[3 * i + j];
+            if (mij == 0.0) continue;
+            qtaim_mv44_wedge(&w_dn[i], &w_up[j], &wij);
+            for (int b = 0; b < QTAIM_GA44_DIM; ++b) {
+                acc.c[b] += mij * wij.c[b];
+            }
+        }
+    }
+    *B_out = acc;
+    return QTAIM_OK;
+}
+
+int32_t qtaim_witt44_to_dyadic3x3(const qtaim_mv44 *B_in, double *M9_out, double *trace_out)
+{
+    if (!B_in || !M9_out) return QTAIM_ERR_ARG;
+    qtaim_mv44 w_dn[3], w_up[3], comm, prod1, prod2;
+    qtaim_build_witt33_pairs(w_dn, w_up);
+    double tr = 0.0;
+    for (int j = 0; j < 3; ++j) {
+        qtaim_mv44_commutator(B_in, &w_dn[j], &comm);
+        for (int i = 0; i < 3; ++i) {
+            /* Scalar inner product w^i . comm = 0.5 * <w^i * comm + comm * w^i>_0 */
+            qtaim_mv44_gp(&w_up[i], &comm, &prod1);
+            qtaim_mv44_gp(&comm, &w_up[i], &prod2);
+            double val = 0.5 * (prod1.c[0] + prod2.c[0]);
+            M9_out[3 * i + j] = val;
+            if (i == j) tr += val;
+        }
+    }
+    if (trace_out) *trace_out = tr;
+    return QTAIM_OK;
+}
+
+int32_t qtaim_maxwell_faraday_stress44(
+    const double *E3,
+    const double *B3,
+    double c_au,
+    qtaim_mv44 *F_out,
+    double *lagrangian_em_out,
+    double *energy_dens_out,
+    double *poynting3_out,
+    double *T_dyadic9_out)
+{
+    if (!E3 || !B3) return QTAIM_ERR_ARG;
+    double c = (c_au > 0.0) ? c_au : QTAIM_C_AU;
+    /* F = sum_{k=1}^3 E_k (g_k g_0) + c * I_4 * sum_{k=1}^3 B_k (g_k g_0) */
+    qtaim_mv44 F, I4, Bev, Bdual, gk_g0, g0, tmp, tv;
+    qtaim_mv44_zero(&F);
+    qtaim_mv44_zero(&Bev);
+    qtaim_mv44_blade(0x0Fu, 1.0, &I4); /* g_0 ^ g_1 ^ g_2 ^ g_3 */
+    qtaim_mv44_blade(0x01u, 1.0, &g0);
+
+    for (int k = 0; k < 3; ++k) {
+        qtaim_mv44 gk;
+        qtaim_mv44_blade(1u << (k + 1), 1.0, &gk);
+        qtaim_mv44_gp(&gk, &g0, &gk_g0);
+        for (int b = 0; b < QTAIM_GA44_DIM; ++b) {
+            F.c[b]   += E3[k] * gk_g0.c[b];
+            Bev.c[b] += c * B3[k] * gk_g0.c[b];
+        }
+    }
+    qtaim_mv44_gp(&I4, &Bev, &Bdual);
+    for (int b = 0; b < QTAIM_GA44_DIM; ++b) F.c[b] += Bdual.c[b];
+    if (F_out) *F_out = F;
+
+    /* L_EM = <F^2>_0 / (8 * pi) = (|E|^2 - c^2 |B|^2) / (8 * pi) */
+    qtaim_mv44 F2;
+    qtaim_mv44_gp(&F, &F, &F2);
+    const double inv_8pi = 1.0 / QTAIM_MAXWELL_ENERGY_DIV;
+    if (lagrangian_em_out) *lagrangian_em_out = inv_8pi * F2.c[0];
+
+    /* Energy-momentum 4-vector T(g_0) = -(1/(8*pi)) * F * g_0 * F */
+    qtaim_mv44_gp(&F, &g0, &tmp);
+    qtaim_mv44_gp(&tmp, &F, &tv);
+    if (energy_dens_out) *energy_dens_out = -inv_8pi * tv.c[0x01u]; /* g_0 component */
+    if (poynting3_out) {
+        /* Contravariant spatial components of T^{0k} (g_k^2 = -1 => +tv.c[g_k] * c) */
+        for (int k = 0; k < 3; ++k) {
+            poynting3_out[k] = -c * inv_8pi * tv.c[1u << (k + 1)];
+        }
+    }
+    if (T_dyadic9_out) {
+        /* 3x3 Maxwell stress dyadic T_ij = - <g_i * (-(1/(8*pi)) * F * g_j * F)>_0 */
+        for (int j = 0; j < 3; ++j) {
+            qtaim_mv44 gj;
+            qtaim_mv44_blade(1u << (j + 1), 1.0, &gj);
+            qtaim_mv44_gp(&F, &gj, &tmp);
+            qtaim_mv44_gp(&tmp, &F, &tv);
+            for (int i = 0; i < 3; ++i) {
+                /* Since g_i^2 = -1, <g_i * X>_0 = -X.c[g_i], so -<g_i * (-inv_8pi * tv)>_0 = -inv_8pi * tv.c[g_i] */
+                T_dyadic9_out[3 * i + j] = -inv_8pi * tv.c[1u << (i + 1)];
+            }
+        }
+    }
+    return QTAIM_OK;
+}
+
+int32_t qtaim_covariant_dipole44(
+    const double *d_raw3,
+    double Q_net,
+    const double *shift_Y3,
+    qtaim_mv44 *D_orig_out,
+    qtaim_mv44 *D_shifted_out,
+    double *d_shifted3_out)
+{
+    if (!d_raw3 || !shift_Y3) return QTAIM_ERR_ARG;
+    qtaim_mv44 eo, einf, D0, T, Trev, y_vec, y_inf, tmp, D1;
+    qtaim_mv44_null_conformal(&eo, &einf, NULL);
+    qtaim_mv44_zero(&D0);
+    qtaim_mv44_zero(&y_vec);
+    for (int k = 0; k < 3; ++k) {
+        D0.c[1u << (k + 1)]    = d_raw3[k];
+        y_vec.c[1u << (k + 1)] = shift_Y3[k];
+    }
+    for (int b = 0; b < QTAIM_GA44_DIM; ++b) D0.c[b] += Q_net * eo.c[b];
+
+    /* T_{-Y0} = 1 + 0.5 * (Y0 ^ e_inf) */
+    qtaim_mv44_wedge(&y_vec, &einf, &y_inf);
+    qtaim_mv44_scalar(1.0, &T);
+    for (int b = 0; b < QTAIM_GA44_DIM; ++b) T.c[b] += 0.5 * y_inf.c[b];
+    qtaim_mv44_reverse(&T, &Trev);
+
+    qtaim_mv44_gp(&T, &D0, &tmp);
+    qtaim_mv44_gp(&tmp, &Trev, &D1);
+
+    if (D_orig_out)    *D_orig_out    = D0;
+    if (D_shifted_out) *D_shifted_out = D1;
+    if (d_shifted3_out) {
+        for (int k = 0; k < 3; ++k) d_shifted3_out[k] = D1.c[1u << (k + 1)];
+    }
+    return QTAIM_OK;
+}
+
+/* Canonical 8-blade basis of even Spacetime Algebra G_{1,3,0}^+ subset G_{4,4,0}^+:
+ *   Large Pauli block (a = 0..3): { 1 (0x00), g_2^g_1 (-0x06), g_3^g_1 (-0x0A), g_3^g_2 (-0x0C) }
+ *   Small Pauli block (a = 4..7): { g_3^g_0 (-0x09), g_1^g_0 (-0x03), g_2^g_0 (-0x05), g_0123 (+0x0F) } */
+static const uint32_t k_sta_even_mask[8] = { 0x00u, 0x06u, 0x0Au, 0x0Cu, 0x09u, 0x03u, 0x05u, 0x0Fu };
+static const double   k_sta_even_sign[8] = { +1.0,  -1.0,  -1.0,  -1.0,  -1.0,  -1.0,  -1.0,  +1.0  };
+
+int32_t qtaim_dirac_polar_mth(
+    const double *spinor_even8,
+    double *gamma_osm_out,
+    double *sigma_bar_out,
+    double *omega_ps_out,
+    double *rho0_out,
+    double *beta_yt_out,
+    double *current4_out,
+    double *rotor_even8_out)
+{
+    if (!spinor_even8) return QTAIM_ERR_ARG;
+    qtaim_mv44 psi, psi_rev, pp, I4, pp_I4, g0, tmp, J, phase_inv, R_mv;
+    qtaim_mv44_zero(&psi);
+    for (int a = 0; a < 8; ++a) {
+        psi.c[k_sta_even_mask[a]] += k_sta_even_sign[a] * spinor_even8[a];
+    }
+    qtaim_mv44_reverse(&psi, &psi_rev);
+    qtaim_mv44_gp(&psi, &psi_rev, &pp);
+    qtaim_mv44_blade(0x0Fu, 1.0, &I4);
+    qtaim_mv44_gp(&pp, &I4, &pp_I4);
+
+    /* psi * ~psi = sigma + I_4 * omega; since I_4^2 = -1, omega = - <(psi * ~psi) * I_4>_0 */
+    double sigma = pp.c[0];
+    double omega = -pp_I4.c[0];
+    double rho0  = hypot(sigma, omega);
+    double beta  = (rho0 > 0.0) ? atan2(omega, sigma) : 0.0;
+
+    /* Dirac 4-current J = psi * g_0 * ~psi */
+    qtaim_mv44_blade(0x01u, 1.0, &g0);
+    qtaim_mv44_gp(&psi, &g0, &tmp);
+    qtaim_mv44_gp(&tmp, &psi_rev, &J);
+
+    /* Contravariant J^mu: J^0 = <g_0 J>_0 = +J.c[g_0]; J^k = <g^k J>_0 = -<g_k J>_0 = +J.c[g_k] */
+    double j0 = J.c[0x01u];
+    if (gamma_osm_out) *gamma_osm_out = j0;
+    if (sigma_bar_out) *sigma_bar_out = sigma;
+    if (omega_ps_out)  *omega_ps_out  = omega;
+    if (rho0_out)      *rho0_out      = rho0;
+    if (beta_yt_out)   *beta_yt_out   = beta;
+    if (current4_out) {
+        current4_out[0] = j0;
+        current4_out[1] = J.c[0x02u];
+        current4_out[2] = J.c[0x04u];
+        current4_out[3] = J.c[0x08u];
+    }
+    if (rotor_even8_out) {
+        if (rho0 > 1e-30) {
+            double inv_rt = 1.0 / sqrt(rho0);
+            qtaim_mv44_zero(&phase_inv);
+            phase_inv.c[0x00u] =  inv_rt * cos(0.5 * beta);
+            phase_inv.c[0x0Fu] = -inv_rt * sin(0.5 * beta);
+            qtaim_mv44_gp(&phase_inv, &psi, &R_mv);
+            for (int a = 0; a < 8; ++a) {
+                rotor_even8_out[a] = k_sta_even_sign[a] * R_mv.c[k_sta_even_mask[a]];
+            }
+        } else {
+            memset(rotor_even8_out, 0, 8 * sizeof(double));
+            rotor_even8_out[0] = 1.0;
+        }
+    }
+    return QTAIM_OK;
+}
+
+double qtaim_resolve_horizon_lambda_c(int32_t horizon_mode, uint32_t plugin_caps, double c_au)
+{
+    double c = (c_au > 0.0) ? c_au : QTAIM_C_AU;
+    if (horizon_mode == QTAIM_HORIZON_SHARP) {
+        return 0.0;
+    }
+    if (horizon_mode == QTAIM_HORIZON_COMPTON) {
+        return 1.0 / c;
+    }
+    /* QTAIM_HORIZON_AUTO: sharp Heaviside on L_BO; Compton POVM 1/c on relativistic / non-BO L_chem */
+    if ((plugin_caps & (QTAIM_PCAP_RELATIVISTIC | QTAIM_PCAP_NONBO_WEYL)) != 0u) {
+        return 1.0 / c;
+    }
+    return 0.0;
+}
+
+int32_t qtaim_compton_erf_coulomb(double r, double lambda_c, double *phi_out, double *e_rad_out)
+{
+    if (r < 0.0) return QTAIM_ERR_ARG;
+    if (lambda_c <= 0.0) {
+        double r_safe = (r > 1e-18) ? r : 1e-18;
+        if (phi_out)   *phi_out   = 1.0 / r_safe;
+        if (e_rad_out) *e_rad_out = 1.0 / (r_safe * r_safe);
+        return QTAIM_OK;
+    }
+    const double rt2_lam = 1.41421356237309504880 * lambda_c;
+    const double two_over_rtpi = 1.12837916709551257390;
+    double u = r / rt2_lam;
+    if (u < 1e-4) {
+        /* Nonsingular core Taylor series: erf(u)/r and [erf(u) - (2/sqrt(pi)) u exp(-u^2)] / r^2 */
+        double u2 = u * u;
+        double u4 = u2 * u2;
+        if (phi_out) {
+            *phi_out = (two_over_rtpi / rt2_lam) * (1.0 - u2 / 3.0 + u4 / 10.0);
+        }
+        if (e_rad_out) {
+            *e_rad_out = (two_over_rtpi / (rt2_lam * rt2_lam * rt2_lam)) * r * (2.0 / 3.0 - 2.0 * u2 / 5.0 + u4 / 7.0);
+        }
+        return QTAIM_OK;
+    }
+    double erfu = erf(u);
+    if (phi_out) *phi_out = erfu / r;
+    if (e_rad_out) {
+        *e_rad_out = (erfu - two_over_rtpi * u * exp(-u * u)) / (r * r);
+    }
+    return QTAIM_OK;
+}
+
+double qtaim_compton_povm_weight(double s_signed, double mean_curv_H, double lambda_c)
+{
+    if (lambda_c <= 0.0) {
+        if (s_signed < 0.0) return 1.0;
+        if (s_signed > 0.0) return 0.0;
+        return 0.5;
+    }
+    const double rt2 = 1.41421356237309504880;
+    const double inv_rt2pi = 0.39894228040143267794;
+    double u = s_signed / (rt2 * lambda_c);
+    return 0.5 * erfc(u) + lambda_c * inv_rt2pi * mean_curv_H * exp(-u * u);
+}
+
+int32_t qtaim_wfn_set_xc_metadata(qtaim_wfn *wfn, int32_t xc_tier, double trunc_residual, double lambda_c)
+{
+    if (!wfn || xc_tier < QTAIM_XC_NONE || xc_tier > QTAIM_XC_HF_EXCHANGE || lambda_c < 0.0) {
+        return QTAIM_ERR_ARG;
+    }
+    wfn->xc_tier = xc_tier;
+    wfn->xc_trunc_residual = trunc_residual;
+    wfn->horizon_lambda_c = lambda_c;
+    return QTAIM_OK;
+}
+
+int32_t qtaim_wfn_xc_info(const qtaim_wfn *wfn, int32_t *xc_tier_out, double *trunc_residual_out, double *lambda_c_out)
+{
+    if (!wfn) return QTAIM_ERR_ARG;
+    if (xc_tier_out)        *xc_tier_out        = wfn->xc_tier;
+    if (trunc_residual_out) *trunc_residual_out = wfn->xc_trunc_residual;
+    if (lambda_c_out)       *lambda_c_out       = wfn->horizon_lambda_c;
+    return QTAIM_OK;
+}
+
+qtaim_wfn *qtaim_wfn_from_sector_plugin(qtaim_ctx *ctx, const qtaim_sector_plugin *plugin, int32_t *status_out)
+{
+    if (!plugin || plugin->abi_version != QTAIM_PLUGIN_ABI_V1 || !plugin->build_wfn) {
+        if (status_out) *status_out = QTAIM_ERR_ARG;
+        return NULL;
+    }
+    qtaim_wfn *wfn = NULL;
+    int32_t rc = plugin->build_wfn(plugin->provider_ctx, ctx, &wfn);
+    if (rc != QTAIM_OK || !wfn) {
+        if (status_out) *status_out = (rc != QTAIM_OK) ? rc : QTAIM_ERR_PARSE;
+        return NULL;
+    }
+    double lam_c = qtaim_resolve_horizon_lambda_c(plugin->horizon_mode, plugin->capabilities, wfn->c_light);
+    qtaim_wfn_set_xc_metadata(wfn, plugin->xc_tier, plugin->xc_trunc_residual, lam_c);
+    if (status_out) *status_out = QTAIM_OK;
+    return wfn;
+}
+
+struct qtaim_plugin_dso {
+#if defined(_WIN32)
+    HMODULE handle;
+#else
+    void   *handle;
+#endif
+};
+
+qtaim_plugin_dso *qtaim_plugin_load_dso(
+    const char *dso_path,
+    const char *init_symbol,
+    qtaim_sector_plugin *plugin_out,
+    int32_t *status_out)
+{
+    if (!dso_path || !plugin_out) {
+        if (status_out) *status_out = QTAIM_ERR_ARG;
+        return NULL;
+    }
+    memset(plugin_out, 0, sizeof(*plugin_out));
+    const char *sym_name = (init_symbol && init_symbol[0]) ? init_symbol : "qtaim_plugin_init_v1";
+
+#if defined(_WIN32)
+    HMODULE h = LoadLibraryA(dso_path);
+    if (!h) {
+        if (status_out) *status_out = QTAIM_ERR_IO;
+        return NULL;
+    }
+    FARPROC fp = GetProcAddress(h, sym_name);
+    if (!fp) {
+        FreeLibrary(h);
+        if (status_out) *status_out = QTAIM_ERR_PARSE;
+        return NULL;
+    }
+    qtaim_plugin_init_fn init_fn = NULL;
+    memcpy(&init_fn, &fp, sizeof(init_fn));
+#elif !defined(QTAIM_DISABLE_DLOPEN)
+    void *h = dlopen(dso_path, RTLD_NOW | RTLD_LOCAL);
+    if (!h) {
+        if (status_out) *status_out = QTAIM_ERR_IO;
+        return NULL;
+    }
+    void *sym = dlsym(h, sym_name);
+    if (!sym) {
+        dlclose(h);
+        if (status_out) *status_out = QTAIM_ERR_PARSE;
+        return NULL;
+    }
+    qtaim_plugin_init_fn init_fn = NULL;
+    memcpy(&init_fn, &sym, sizeof(init_fn));
+#else
+    (void)sym_name;
+    if (status_out) *status_out = QTAIM_ERR_IO;
+    return NULL;
+#endif
+
+    int32_t rc = init_fn(plugin_out);
+    if (rc != QTAIM_OK || plugin_out->abi_version != QTAIM_PLUGIN_ABI_V1) {
+#if defined(_WIN32)
+        FreeLibrary(h);
+#elif !defined(QTAIM_DISABLE_DLOPEN)
+        dlclose(h);
+#endif
+        if (status_out) *status_out = (rc != QTAIM_OK) ? rc : QTAIM_ERR_PARSE;
+        return NULL;
+    }
+    qtaim_plugin_dso *dso = (qtaim_plugin_dso *)calloc(1, sizeof(qtaim_plugin_dso));
+    if (!dso) {
+        if (plugin_out->destroy) plugin_out->destroy(plugin_out->provider_ctx);
+#if defined(_WIN32)
+        FreeLibrary(h);
+#elif !defined(QTAIM_DISABLE_DLOPEN)
+        dlclose(h);
+#endif
+        if (status_out) *status_out = QTAIM_ERR_NOMEM;
+        return NULL;
+    }
+    dso->handle = h;
+    if (status_out) *status_out = QTAIM_OK;
+    return dso;
+}
+
+void qtaim_plugin_unload_dso(qtaim_plugin_dso *dso, qtaim_sector_plugin *plugin_inout)
+{
+    if (plugin_inout) {
+        if (plugin_inout->destroy) {
+            plugin_inout->destroy(plugin_inout->provider_ctx);
+        }
+        memset(plugin_inout, 0, sizeof(*plugin_inout));
+    }
+    if (!dso) return;
+#if defined(_WIN32)
+    if (dso->handle) FreeLibrary(dso->handle);
+#elif !defined(QTAIM_DISABLE_DLOPEN)
+    if (dso->handle) dlclose(dso->handle);
+#endif
+    free(dso);
+}
+
+/* ==================== END src/qtaim_ga44_plugin.c ==================== */
 
