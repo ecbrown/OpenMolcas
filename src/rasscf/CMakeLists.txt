@@ -140,4 +140,12 @@ set (sources
      xmsrot.F90
 )
 
+list (APPEND rasscf_deps qtaim_util)
+list (APPEND rasscf_deplibs qtaim_util)
+if (SINGLE_MOD_DIR)
+  list (APPEND rasscf_incs ${MAIN_MOD_DIR})
+else ()
+  list (APPEND rasscf_incs ${MAIN_MOD_DIR}/qtaim_util)
+endif ()
+
 include (${PROJECT_SOURCE_DIR}/cmake/prog_template.cmake)

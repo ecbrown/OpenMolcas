@@ -2243,6 +2243,7 @@ list (REMOVE_ITEM utils
   embedding_util
   hdf5_util
   msym_util
+  qtaim_util
 )
 list (REMOVE_ITEM progs
   parnell
@@ -2702,6 +2703,12 @@ endif ()
 # make sure these are installed
 if (LINALG STREQUAL "Internal")
   list (APPEND MOLCAS_LIBRARIES ${INTERNAL_LINALG})
+endif ()
+
+# build amalgamated C17 QTAIM + iso_c_binding bridge library
+if (EXISTS "${OPENMOLCAS_DIR}/src/qtaim_util/CMakeLists.txt")
+  add_subdirectory (src/qtaim_util ${PROJECT_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/qtaim_util)
+  list (APPEND MOLCAS_LIBRARIES qtaim_util)
 endif ()
 
 ################################################################################

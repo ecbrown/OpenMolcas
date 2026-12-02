@@ -26,6 +26,7 @@ use rasscf_global, only: PotNuc
 use OneDat, only: sNoNuc, sNoOri
 use DKH_Info, only: DKroll, IRELAE, DKH_Info_Get
 use input_ras, only: CMD
+use qtaim_molcas_bridge, only: QTAIM_KEITH_LXYZ, qtaim_keith_type_from_lxyz, run_molcas_qtaim_in_memory
 #ifdef _HDF5_
 use mh5, only: mh5_close_dset, mh5_close_file, mh5_create_dset_int, mh5_create_dset_real, &
                mh5_create_dset_str, mh5_create_file, mh5_init_attr, mh5_put_dset
@@ -40,13 +41,7 @@ complex(kind=wp), parameter :: CO = (1.0_wp, 0.0_wp)
 complex(kind=wp), parameter :: CI_U = (0.0_wp, 1.0_wp)
 real(kind=wp), parameter :: C_LIGHT_CODATA = 137.035999084_wp
 
-integer(kind=iwp), parameter :: WFX_LXYZ(3,35) = reshape([ &
-  0,0,0, &
-  1,0,0, 0,1,0, 0,0,1, &
-  2,0,0, 0,2,0, 0,0,2, 1,1,0, 1,0,1, 0,1,1, &
-  3,0,0, 0,3,0, 0,0,3, 2,1,0, 2,0,1, 0,2,1, 1,2,0, 1,0,2, 0,1,2, 1,1,1, &
-  4,0,0, 0,4,0, 0,0,4, 3,1,0, 3,0,1, 1,3,0, 0,3,1, 1,0,3, 0,1,3, 2,2,0, 2,0,2, 0,2,2, 2,1,1, 1,2,1, 1,1,2 &
-], [3,35])
+integer(kind=iwp), parameter :: WFX_LXYZ(3,84) = QTAIM_KEITH_LXYZ
 
 character(len=2), parameter :: ELEM_SYM(0:36) = [ &
   'Bq','H ','He','Li','Be','B ','C ','N ','O ','F ','Ne', &
@@ -54,7 +49,76 @@ character(len=2), parameter :: ELEM_SYM(0:36) = [ &
   'Ti','V ','Cr','Mn','Fe','Co','Ni','Cu','Zn','Ga','Ge', &
   'As','Se','Br','Kr']
 
+interface mm_kr
+  module procedure rmm22_kr, rmm21_kr, rmm12_kr, zmm22_kr, zmm21_kr
+end interface mm_kr
+
 contains
+
+function rmm22_kr(A, B) result(C)
+  real(kind=wp), intent(in) :: A(:,:), B(:,:)
+  real(kind=wp) :: C(size(A, 1), size(B, 2))
+  integer(kind=iwp) :: m, n, k
+  external :: dgemm_
+  m = size(A, 1)
+  k = size(A, 2)
+  n = size(B, 2)
+  C(:,:) = Zero
+  if ((m > 0) .and. (n > 0) .and. (k > 0)) then
+    call dgemm_('N', 'N', m, n, k, One, A, m, B, k, Zero, C, m)
+  end if
+end function rmm22_kr
+
+function rmm21_kr(A, x) result(y)
+  real(kind=wp), intent(in) :: A(:,:), x(:)
+  real(kind=wp) :: y(size(A, 1))
+  integer(kind=iwp) :: m, n
+  external :: dgemv_
+  m = size(A, 1)
+  n = size(A, 2)
+  y(:) = Zero
+  if ((m > 0) .and. (n > 0)) then
+    call dgemv_('N', m, n, One, A, m, x, 1_iwp, Zero, y, 1_iwp)
+  end if
+end function rmm21_kr
+
+function rmm12_kr(v, M) result(y)
+  real(kind=wp), intent(in) :: v(:), M(:,:)
+  real(kind=wp) :: y(size(M, 2))
+  integer(kind=iwp) :: nr, nc
+  external :: dgemv_
+  nr = size(M, 1)
+  nc = size(M, 2)
+  y(:) = Zero
+  if ((nr > 0) .and. (nc > 0)) then
+    call dgemv_('T', nr, nc, One, M, nr, v, 1_iwp, Zero, y, 1_iwp)
+  end if
+end function rmm12_kr
+
+function zmm22_kr(A, B) result(C)
+  complex(kind=wp), intent(in) :: A(:,:), B(:,:)
+  complex(kind=wp) :: C(size(A, 1), size(B, 2))
+  integer(kind=iwp) :: m, n, k
+  external :: zgemm_
+  m = size(A, 1)
+  k = size(A, 2)
+  n = size(B, 2)
+  C(:,:) = CZ
+  if ((m > 0) .and. (n > 0) .and. (k > 0)) then
+    call zgemm_('N', 'N', m, n, k, CO, A, m, B, k, CZ, C, m)
+  end if
+end function zmm22_kr
+
+pure function zmm21_kr(A, x) result(y)
+  complex(kind=wp), intent(in) :: A(:,:), x(:)
+  complex(kind=wp) :: y(size(A, 1))
+  integer(kind=iwp) :: j, n
+  n = size(A, 2)
+  y(:) = CZ
+  do j=1,n
+    if (x(j) /= CZ) y(:) = y(:) + A(:, j) * x(j)
+  end do
+end function zmm21_kr
 
 ! ======================================================================
 ! Primitive & analytical integral helpers (Overlap, Kinetic, Boys, Vne,
@@ -63,14 +127,8 @@ contains
 
 pure function wfx_type_code(lx, ly, lz) result(tcode)
   integer(kind=iwp), intent(in) :: lx, ly, lz
-  integer(kind=iwp) :: tcode, k
-  tcode = 0
-  do k=1,35
-    if ((WFX_LXYZ(1,k) == lx) .and. (WFX_LXYZ(2,k) == ly) .and. (WFX_LXYZ(3,k) == lz)) then
-      tcode = k
-      return
-    end if
-  end do
+  integer(kind=iwp) :: tcode
+  tcode = qtaim_keith_type_from_lxyz(lx, ly, lz)
 end function wfx_type_code
 
 pure function dblfac_kr(n) result(res)
@@ -187,7 +245,7 @@ pure subroutine hermite_1d_kr(la, lb, xa, xb, a, b, E)
   integer(kind=iwp), intent(in) :: la, lb
   real(kind=wp), intent(in) :: xa, xb, a, b
   real(kind=wp), intent(out) :: E(0:la+lb)
-  real(kind=wp) :: tbl(0:6, 0:6, -1:14)
+  real(kind=wp) :: tbl(0:8, 0:8, -1:18)
   real(kind=wp) :: p, px, pa, pb, inv2p
   integer(kind=iwp) :: i, j, t
   E(:) = Zero
@@ -221,8 +279,8 @@ pure function vnuc_prim_kr(la, ma, na, Axyz, a, lb, mb, nb, Bxyz, b, Cxyz) resul
   integer(kind=iwp), intent(in) :: la, ma, na, lb, mb, nb
   real(kind=wp), intent(in) :: Axyz(3), Bxyz(3), Cxyz(3), a, b
   real(kind=wp) :: val
-  real(kind=wp) :: Ex(0:12), Ey(0:12), Ez(0:12), Fb(0:16)
-  real(kind=wp) :: R(0:12, 0:12, 0:12, 0:12)
+  real(kind=wp) :: Ex(0:16), Ey(0:16), Ez(0:16), Fb(0:24)
+  real(kind=wp) :: R(0:16, 0:16, 0:16, 0:20)
   real(kind=wp) :: p, Pxyz(3), PC(3), Tval
   integer(kind=iwp) :: lmax, mmax, nmax, totmax, n, t, u, v
   if ((la < 0) .or. (ma < 0) .or. (na < 0) .or. (lb < 0) .or. (mb < 0) .or. (nb < 0)) then
@@ -333,8 +391,8 @@ end function vnuc_grad_pair_kr
 subroutine build_real_spherical_kr(lTarget, cspf, P_out)
   integer(kind=iwp), intent(in) :: lTarget
   logical(kind=iwp), intent(in) :: cspf
-  real(kind=wp), intent(out) :: P_out(15, -4:4)
-  real(kind=wp) :: P0(15), P1(15), Pcur(15, -4:4)
+  real(kind=wp), intent(out) :: P_out(28, -6:6)
+  real(kind=wp) :: P0(28), P1(28), Pcur(28, -6:6)
   integer(kind=iwp) :: n, n1, n0, ix, iy, iz, m, mp, mm, ijx, ijy, ijz, jx, jy, jz, nt, k
   real(kind=wp) :: f1, f2, fact, c0, cm, rmax, tmp, df, t
 
@@ -694,6 +752,7 @@ subroutine zheev_wrap_kr(n, A_in, eigvals, eigvecs)
   complex(kind=wp), intent(out) :: eigvecs(n, n)
   complex(kind=wp), allocatable :: work(:), cquery(:)
   real(kind=wp), allocatable :: rwork(:)
+  real(kind=wp) :: qr_len
   integer(kind=iwp) :: lwork, info
 
   if (n <= 0) return
@@ -703,7 +762,8 @@ subroutine zheev_wrap_kr(n, A_in, eigvals, eigvecs)
   lwork = -1
   info = 0
   call zheev_('V', 'U', n, eigvecs, n, eigvals, cquery, lwork, rwork, info)
-  lwork = max(2*n + 16_iwp, int(real(cquery(1), kind=wp), kind=iwp) + 8_iwp)
+  qr_len = real(cquery(1), kind=wp)
+  lwork = max(2*n + 16_iwp, int(qr_len, kind=iwp) + 8_iwp)
   call mma_deallocate(cquery)
   call mma_allocate(work, lwork, Label='kr_zwk')
   call zheev_('V', 'U', n, eigvecs, n, eigvals, work, lwork, rwork, info)
@@ -860,7 +920,7 @@ subroutine exp_antiherm_kr(nsp, kappa, expK)
   do k=1,nsp
     Vsc(:, k) = V(:, k) * cmplx(cos(w(k)), -sin(w(k)), kind=wp)
   end do
-  expK(:,:) = matmul(Vsc, conjg(transpose(V)))
+  expK(:,:) = mm_kr(Vsc, conjg(transpose(V)))
   call mma_deallocate(w)
   call mma_deallocate(Vsc)
   call mma_deallocate(V)
@@ -1577,8 +1637,8 @@ subroutine evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, ndet, de
     end do
   end if
 
-  h_sp(:,:) = matmul(conjg(transpose(U_sp)), matmul(h2c_ref, U_sp))
-  F_core_sp(:,:) = matmul(conjg(transpose(U_sp)), matmul(F_core_ref, U_sp))
+  h_sp(:,:) = mm_kr(conjg(transpose(U_sp)), mm_kr(h2c_ref, U_sp))
+  F_core_sp(:,:) = mm_kr(conjg(transpose(U_sp)), mm_kr(F_core_ref, U_sp))
   F_core_sp(:,:) = Half * (F_core_sp(:,:) + conjg(transpose(F_core_sp(:,:))))
 
   e_core_c = cmplx(PotNuc_in, Zero, kind=wp)
@@ -1601,7 +1661,7 @@ subroutine evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, ndet, de
   if (canonicalize_deg .and. (ndet > 1)) then
     call mma_allocate(Jz_sp, nsp, nsp, Label='kr_Jsp')
     call mma_allocate(Jz_act, nact_sp, nact_sp, Label='kr_Jac')
-    Jz_sp(:,:) = matmul(conjg(transpose(U_sp)), matmul(Jz_ref, U_sp))
+    Jz_sp(:,:) = mm_kr(conjg(transpose(U_sp)), mm_kr(Jz_ref, U_sp))
     Jz_act(:,:) = Jz_sp(act_off+1:act_off+nact_sp, act_off+1:act_off+nact_sp)
     g_start = 1
     do while (g_start <= min(ndet, maxval(iRoot_idx(1:nRoots)) + 4_iwp))
@@ -1634,7 +1694,7 @@ subroutine evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, ndet, de
           end do
         end do
         call zheev_wrap_kr(dlen, sub_mat, sub_w, sub_vecs)
-        new_vecs(:,:) = matmul(ci_vecs(:, g_start:g_end), sub_vecs)
+        new_vecs(:,:) = mm_kr(ci_vecs(:, g_start:g_end), sub_vecs)
         ci_vecs(:, g_start:g_end) = new_vecs(:,:)
         call mma_deallocate(Jz_ci)
         call mma_deallocate(sub_w)
@@ -1737,7 +1797,7 @@ subroutine build_generalized_fock_kr(mk, nsp, ncore_sp, nact_sp, act_off, eri_mo
     end do
   end do
 
-  F_act_sp(:,:) = matmul(conjg(transpose(U_sp)), matmul(F_act_ref, U_sp))
+  F_act_sp(:,:) = mm_kr(conjg(transpose(U_sp)), mm_kr(F_act_ref, U_sp))
   F_tot_sp(:,:) = Half * ((F_core_sp(:,:) + F_act_sp(:,:)) + conjg(transpose(F_core_sp(:,:) + F_act_sp(:,:))))
 
   W_out(:,:) = CZ
@@ -1809,7 +1869,7 @@ subroutine semicanonicalize_subspaces_kr(nsp, is_ku, nSub, sub_start_sp, sub_len
       cand = 1
       do p=1,mpairs
         do while (cand <= slen)
-          vc(:) = matmul(U_sp(:, s0:s0+slen-1), Vblk(:, cand))
+          vc(:) = mm_kr(U_sp(:, s0:s0+slen-1), Vblk(:, cand))
           do q=1,2*(p-1)
             ov = dot_product(Unew(:, q), vc)
             vc(:) = vc(:) - ov * Unew(:, q)
@@ -1832,7 +1892,7 @@ subroutine semicanonicalize_subspaces_kr(nsp, is_ku, nSub, sub_start_sp, sub_len
       call mma_deallocate(vtr)
       call mma_deallocate(vc)
     else
-      Unew(:,:) = matmul(U_sp(:, s0:s0+slen-1), Vblk)
+      Unew(:,:) = mm_kr(U_sp(:, s0:s0+slen-1), Vblk)
       U_sp(:, s0:s0+slen-1) = Unew(:,:)
       eps_sp(s0:s0+slen-1) = wblk(:)
     end if
@@ -1922,20 +1982,21 @@ subroutine write_krgas_wfx_stream(lu, title_str, rel_ham_str, is_ku, nNuc, atnum
                                   nsp, space_lbl, eps_sp, sa_occ_sp, U_sp, &
                                   nRoots, weights, root_ene, st_label, &
                                   D_scal_ci, D_scal_rlx, D_sz_ci, &
+                                  has_act_2rdm, act_idx_1based, p2_act_flat, &
                                   D_sp_ci, D_sp_rlx, TDM_sp, &
                                   dip_unrlx, dip_rlx, dip_tr, ang_tr, spin_tr, zeeman_tr)
   integer(kind=iwp), intent(in) :: lu, nNuc, atnums(nNuc), nPrim_wfx, prim_cnt(nPrim_wfx), prim_typ(nPrim_wfx)
   integer(kind=iwp), intent(in) :: mk, no_cnt, nElec, nAlpha, nBeta, mult1
   integer(kind=iwp), intent(in) :: nfro_p, nish_p, ngas, gas_pairs(ngas), cum_min(ngas), cum_max(ngas), nact_p, nsec_p, nact_el
-  integer(kind=iwp), intent(in) :: nsp, nRoots
-  logical(kind=iwp), intent(in) :: is_ku
+  integer(kind=iwp), intent(in) :: nsp, nRoots, act_idx_1based(*)
+  logical(kind=iwp), intent(in) :: is_ku, has_act_2rdm
   character(len=*), intent(in) :: title_str, rel_ham_str
   character(len=8), intent(in) :: space_lbl(nsp)
   character(len=16), intent(in) :: st_label(nRoots)
   real(kind=wp), intent(in) :: charges(nNuc), coords(3, nNuc), prim_exp(nPrim_wfx)
   real(kind=wp), intent(in) :: C_prim(nPrim_wfx, mk), C_prim_no(nPrim_wfx, no_cnt), no_occ(no_cnt), no_ene(no_cnt)
   real(kind=wp), intent(in) :: net_chg, E1, virial1, efield(3), bfield(3), efg(6)
-  real(kind=wp), intent(in) :: eps_sp(nsp), sa_occ_sp(nsp), weights(nRoots), root_ene(nRoots)
+  real(kind=wp), intent(in) :: eps_sp(nsp), sa_occ_sp(nsp), weights(nRoots), root_ene(nRoots), p2_act_flat(*)
   complex(kind=wp), intent(in) :: U_sp(nsp, nsp)
   real(kind=wp), intent(in) :: D_scal_ci(mk, mk, nRoots), D_scal_rlx(mk, mk, nRoots), D_sz_ci(mk, mk, nRoots)
   complex(kind=wp), intent(in) :: D_sp_ci(nsp, nsp, nRoots), D_sp_rlx(nsp, nsp, nRoots), TDM_sp(nsp, nsp, nRoots, nRoots)
@@ -2068,10 +2129,20 @@ subroutine write_krgas_wfx_stream(lu, title_str, rel_ham_str, is_ku, nNuc, atnum
   write(lu,'(1X,ES23.15E3)') virial1
   write(lu,'(A)') '</Virial Ratio (-V/T)>'
 
-  ! ==================== PGA-WFX-2.0 EXTENDED TAGS ====================
+  ! ==================== QTAIM-WFX-3.0 / PGA-WFX-2.0 EXTENDED TAGS ====================
+  write(lu,'(A)') '<QTAIM Extended WFX Version>'
+  write(lu,'(A)') ' QTAIM-WFX-3.0 OPENMOLCAS'
+  write(lu,'(A)') '</QTAIM Extended WFX Version>'
+
   write(lu,'(A)') '<PGA Extended WFX Version>'
   write(lu,'(A)') ' PGA-WFX-2.0 OPENMOLCAS'
   write(lu,'(A)') '</PGA Extended WFX Version>'
+
+  write(lu,'(A)') '<Primitive Exponents Lx Ly Lz>'
+  do k=1,nPrim_wfx
+    write(lu,'(3(1X,I4))') WFX_LXYZ(1, prim_typ(k)), WFX_LXYZ(2, prim_typ(k)), WFX_LXYZ(3, prim_typ(k))
+  end do
+  write(lu,'(A)') '</Primitive Exponents Lx Ly Lz>'
 
   write(lu,'(A)') '<Field Sign Convention>'
   write(lu,'(A)') ' FieldSignConvention: H_int = -mu.E + 1/2 B.(L + g_e S)'
@@ -2147,6 +2218,17 @@ subroutine write_krgas_wfx_stream(lu, title_str, rel_ham_str, is_ku, nNuc, atnum
     end if
   end do
   write(lu,'(A)') '</State Specific 1-RDMs>'
+
+  if (has_act_2rdm .and. (nact_p > 0)) then
+    write(lu,'(A)') '<Active 2-RDMs>'
+    write(lu,'(1X,I0)') nact_p
+    write(lu,'(10(1X,I6))') (act_idx_1based(k), k=1,nact_p)
+    write(lu,'(A)') '<2RDM Block>'
+    write(lu,'(1X,I0)') 1_iwp
+    write(lu,'(5(1X,ES23.15E3))') (p2_act_flat(k), k=1,nact_p*nact_p*nact_p*nact_p)
+    write(lu,'(A)') '</2RDM Block>'
+    write(lu,'(A)') '</Active 2-RDMs>'
+  end if
 
   write(lu,'(A)') '<State Interaction Matrix Elements>'
   do i=1,nRoots
@@ -2366,7 +2448,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   integer(kind=iwp) :: h5id, dset_id
 #endif
 
-  logical(kind=iwp) :: is_ku, do_gass, do_ci_only, do_wfx, cspf, found, has_amfi_1e, has_ang_1e, ls_ok
+  logical(kind=iwp) :: is_ku, do_gass, do_ci_only, do_wfx, do_qtaim, cspf, found, has_amfi_1e, has_ang_1e, ls_ok
   ! Orbital optimization: iterations done, convergence; CIROot seen (WEIGhts must follow it)
   integer(kind=iwp) :: n_lbfgs, n_nr
   logical(kind=iwp) :: orb_conv, seen_ciro
@@ -2394,7 +2476,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   real(kind=wp) :: pwr, pro_ab, sum_ab, ncon, crad, wang, weight, f1, f2, err_ovlp, err_mo_ov, err_oneham
   real(kind=wp) :: E_sa, E_prev, E_trial, dE_orb, gmax_orb, gnorm_orb, ys, yy, step_len, dg0
   real(kind=wp) :: smin_cp, smax_cp, rcond_cp, tr_err, krm_err, T1_kin, virial1, net_chg, tot_nuc_chg
-  real(kind=wp) :: P_sph(15, -4:4, 0:4), exps_sh(256), cffs_sh(256), srad_sh(256, 256), tmp_ints(3)
+  real(kind=wp) :: P_sph(28, -6:6, 0:6), exps_sh(256), cffs_sh(256), srad_sh(256, 256), tmp_ints(3)
   integer(kind=iwp) :: idx_sh(256)
 
   integer(kind=iwp), allocatable :: iRoot_idx(:), space_id_p(:), pair_pq(:,:), det_bits(:)
@@ -2469,6 +2551,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   do_ci_only = .false.
   ! The WFX file is written on request: KRWFx, or MOLCAS_WFX_FILE (see below)
   do_wfx = .false.
+  do_qtaim = .false.
   n_lbfgs = 0
   n_nr = 0
   orb_conv = .true.
@@ -2648,6 +2731,8 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
         if (istatus /= 0) call kr_input_error('KRBField', 'expected Bx, By and Bz (au), optionally followed by the g factor')
       case ('KRWF')
         do_wfx = .true.
+      case ('KRQT')
+        do_qtaim = .true.
       case ('KRCV')
         read(LuIn, *, iostat=istatus) igas_cvs
         if (istatus /= 0) call kr_input_error('KRCVs', 'expected the number of core GAS spaces (an integer)')
@@ -2659,7 +2744,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
           ! A RASSCF keyword that has no effect in a KR-SA-GASSCF calculation
           write(u6,'(1X,A)') 'The KR-SA-GASSCF input accepts only TITLe, FROZen, INACtive, DELEted, RAS1, RAS2, RAS3, NACTel,'
           write(u6,'(1X,A)') 'GASScf, CIROot, WEIGhts, RLXRoot, CIONly, ITERations, THRS, ALTEr, KRGAsscf, KRRAsscf,'
-          write(u6,'(1X,A)') 'KRKUnrestricted, KRSO, KRBField, KRWFx and KRCVs.'
+          write(u6,'(1X,A)') 'KRKUnrestricted, KRSO, KRBField, KRWFx, KRQTaim and KRCVs.'
           call kr_input_error(trim(cmd4), 'this RASSCF keyword is not available in a KR-SA-GASSCF calculation')
         else
           ! Neither a keyword nor data read by one (as ChkIfKey does in RASSCF)
@@ -2672,6 +2757,11 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   ext_wfx_path = ''
   call get_environment_variable('MOLCAS_WFX_FILE', ext_wfx_path)
   if (len_trim(ext_wfx_path) > 0) do_wfx = .true.
+  env_val = ''
+  call get_environment_variable('MOLCAS_QTAIM', env_val)
+  call UpCase(env_val)
+  if ((trim(env_val) == '1') .or. (trim(env_val) == 'ON') .or. &
+      (trim(env_val) == 'YES') .or. (trim(env_val) == 'TRUE')) do_qtaim = .true.
 
   ! The orbitals of every irreducible representation must fit its basis functions. Without this check
   ! an irrep with too many orbitals (for instance an input that lists the irreps in another order than
@@ -3042,11 +3132,11 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
 
   cspf = .false.
   call Get_lScalar('CSPF', cspf)
-  do l=0,4
+  do l=0,6
     call build_real_spherical_kr(l, cspf, P_sph(:,:,l))
   end do
 
-  max_cart_prim = 15 * nPrim_rad
+  max_cart_prim = 28 * nPrim_rad
   call mma_allocate(prim_cnt, max_cart_prim, Label='kr_pcnt')
   call mma_allocate(prim_typ, max_cart_prim, Label='kr_ptyp')
   call mma_allocate(prim_exp, max_cart_prim, Label='kr_pexp')
@@ -3060,6 +3150,10 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
     ltag = bf_ids(3,i)
     mtag = bf_ids(4,i)
     lang = abs(ltag)
+    if (lang > 6) then
+      write(u6,*) 'Run_KR_SAGASSCF: angular momentum > i (l > 6) not supported in Keith WFX Types 1..84'
+      call Abend()
+    end if
     do j=1,nPrim_rad
       if ((prim_ids(1,j) == cid) .and. (prim_ids(2,j) == lang) .and. (prim_ids(3,j) == ibas)) then
         crad = prim_norm(j)
@@ -3346,7 +3440,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
       end if
     end block col_fill
   else
-    ! Löwdin S^{-1/2} core guess
+    ! Lowdin S^{-1/2} core guess
     write(u6,'(1X,A)') 'KR-SA-GASSCF: no starting orbitals (RASSCF, SCF or GUESSORB) on the RUNFILE;'
     write(u6,'(1X,A)') 'the orbitals of the one-electron Hamiltonian in the Lowdin basis are used instead.'
     if (nAlter > 0) call kr_input_error('ALTEr', 'there are no starting orbitals on the RUNFILE to permute')
@@ -3369,9 +3463,9 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
           end do
         end if
       end do
-      hc(:,:) = matmul(transpose(shinv), matmul(h1_so, shinv))
+      hc(:,:) = mm_kr(transpose(shinv), mm_kr(h1_so, shinv))
       call dsyev_wrap_kr(nbast, hc, he, hv)
-      su(:,:) = matmul(shinv, hv)
+      su(:,:) = mm_kr(shinv, hv)
       C_so(:, 1:mk) = su(:, 1:mk)
       call mma_deallocate(he)
       call mma_deallocate(hv)
@@ -3386,10 +3480,10 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   ! Modified Gram-Schmidt wrt S_so to guarantee C_so^T S_so C_so == I_mk to < 1e-15
   do p=1,mk
     do q=1,p-1
-      f1 = dot_product(C_so(:, q), matmul(S_so, C_so(:, p)))
+      f1 = dot_product(C_so(:, q), mm_kr(S_so, C_so(:, p)))
       C_so(:, p) = C_so(:, p) - f1 * C_so(:, q)
     end do
-    f1 = dot_product(C_so(:, p), matmul(S_so, C_so(:, p)))
+    f1 = dot_product(C_so(:, p), mm_kr(S_so, C_so(:, p)))
     ! A zero or linearly dependent starting orbital is an error (it was normalized to a zero vector)
     if (.not. (f1 > 1.0e-10_wp)) then
       write(u6,'(1X,A,I0,A,ES11.3)') 'KR-SA-GASSCF: starting orbital ', p, &
@@ -3404,10 +3498,10 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   call mma_allocate(C_desym, nbast, mk, Label='kr_Cds')
   call mma_allocate(C_prim, nPrim_wfx, mk, Label='kr_Cpr')
   ! Arrays from mma_allocate are assigned through (:,:): a whole-array assignment may
-  ! reallocate them (gfortran does so for some matmul results even with equal shapes),
+  ! reallocate them (gfortran does so for some matrix-product results even with equal shapes),
   ! and mma_deallocate then stops with a memory error (seen for OH cc-pVTZ)
-  C_desym(:,:) = matmul(sm, C_so)
-  C_prim(:,:) = matmul(T_prim_desym(1:nPrim_wfx, 1:nbast), C_desym)
+  C_desym(:,:) = mm_kr(sm, C_so)
+  C_prim(:,:) = mm_kr(T_prim_desym(1:nPrim_wfx, 1:nbast), C_desym)
 
   ! Analytical primitive integrals: S_prim, Tkin_prim, Vne_prim, L_prim (r x grad), bp1e_prim
   call mma_allocate(S_prim, nPrim_wfx, nPrim_wfx, Label='kr_Spr')
@@ -3509,11 +3603,11 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   call mma_allocate(bp1e_mo, mk, mk, 3, Label='kr_bmo')
   call mma_allocate(so_use_mo, mk, mk, 3, Label='kr_smo')
 
-  S_mo(:,:) = matmul(transpose(C_so), matmul(S_so, C_so))
-  S_pchk(:,:) = matmul(transpose(C_prim), matmul(S_prim, C_prim))
-  Tkin_mo(:,:) = matmul(transpose(C_prim), matmul(Tkin_prim, C_prim))
-  Vne_mo(:,:) = matmul(transpose(C_prim), matmul(Vne_prim, C_prim))
-  h1_mo(:,:) = matmul(transpose(C_so), matmul(h1_so, C_so))
+  S_mo(:,:) = mm_kr(transpose(C_so), mm_kr(S_so, C_so))
+  S_pchk(:,:) = mm_kr(transpose(C_prim), mm_kr(S_prim, C_prim))
+  Tkin_mo(:,:) = mm_kr(transpose(C_prim), mm_kr(Tkin_prim, C_prim))
+  Vne_mo(:,:) = mm_kr(transpose(C_prim), mm_kr(Vne_prim, C_prim))
+  h1_mo(:,:) = mm_kr(transpose(C_so), mm_kr(h1_so, C_so))
 
   err_ovlp = Zero
   err_mo_ov = Zero
@@ -3530,12 +3624,12 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   end do
 
   do a=1,3
-    dip_mo(:,:,a) = matmul(transpose(C_so), matmul(dip_so(:,:,a), C_so))
-    amfi_mo(:,:,a) = matmul(transpose(C_so), matmul(amfi_so(:,:,a), C_so))
+    dip_mo(:,:,a) = mm_kr(transpose(C_so), mm_kr(dip_so(:,:,a), C_so))
+    amfi_mo(:,:,a) = mm_kr(transpose(C_so), mm_kr(amfi_so(:,:,a), C_so))
     amfi_mo(:,:,a) = Half * (amfi_mo(:,:,a) - transpose(amfi_mo(:,:,a)))
-    L_mo(:,:,a) = matmul(transpose(C_prim), matmul(L_prim(:,:,a), C_prim))
+    L_mo(:,:,a) = mm_kr(transpose(C_prim), mm_kr(L_prim(:,:,a), C_prim))
     L_mo(:,:,a) = Half * (L_mo(:,:,a) - transpose(L_mo(:,:,a)))
-    bp1e_mo(:,:,a) = matmul(transpose(C_prim), matmul(bp1e_prim(:,:,a), C_prim))
+    bp1e_mo(:,:,a) = mm_kr(transpose(C_prim), mm_kr(bp1e_prim(:,:,a), C_prim))
     bp1e_mo(:,:,a) = Half * (bp1e_mo(:,:,a) - transpose(bp1e_mo(:,:,a)))
   end do
 
@@ -3843,7 +3937,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
       do ls_step=1,12
         call unpack_kappa_vec_kr(mk, nsp, is_ku, nPairs, pair_pq, nRot, step_len * d_dir, kappa_mat)
         call exp_antiherm_kr(nsp, kappa_mat, expK)
-        U_trial(:,:) = matmul(U_sp, expK)
+        U_trial(:,:) = mm_kr(U_sp, expK)
         if (.not. is_ku) call enforce_kramers_pairs_kr(nsp, U_trial)
         call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
                                      nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_trial, .false., Jz_ref, &
@@ -3862,7 +3956,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
         step_len = One
         call unpack_kappa_vec_kr(mk, nsp, is_ku, nPairs, pair_pq, nRot, d_dir, kappa_mat)
         call exp_antiherm_kr(nsp, kappa_mat, expK)
-        U_trial(:,:) = matmul(U_sp, expK)
+        U_trial(:,:) = mm_kr(U_sp, expK)
         if (.not. is_ku) call enforce_kramers_pairs_kr(nsp, U_trial)
         call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
                                      nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_trial, .false., Jz_ref, &
@@ -3963,7 +4057,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
           end if
           step_len = sqrt(sum(s_tr(:)**2))
           ! predicted decrease of E_SA from the quadratic model
-          g_mod(:) = g_sa(1:nRot) + matmul(M_cp, s_tr)
+          g_mod(:) = g_sa(1:nRot) + mm_kr(M_cp, s_tr)
           pred = -(sum(g_sa(1:nRot) * s_tr(:)) + Half * sum(s_tr(:) * (g_mod(:) - g_sa(1:nRot))))
           if (newton_try) then
             if ((step_len > One) .or. (.not. (pred > Zero)) .or. ((hmin_r > Zero) .and. (step_len <= tr_rad))) then
@@ -3973,7 +4067,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
           end if
           call unpack_kappa_vec_kr(mk, nsp, is_ku, nPairs, pair_pq, nRot, s_tr, kappa_mat)
           call exp_antiherm_kr(nsp, kappa_mat, expK)
-          U_trial(:,:) = matmul(U_sp, expK)
+          U_trial(:,:) = mm_kr(U_sp, expK)
           if (.not. is_ku) call enforce_kramers_pairs_kr(nsp, U_trial)
           call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
                                        nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_trial, .false., &
@@ -4090,7 +4184,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   end if
 
   ! Verify spinor unitarity U_sp^+ U_sp == I_nsp and Kramers pairing residual
-  expK(:,:) = matmul(conjg(transpose(U_sp)), U_sp)
+  expK(:,:) = mm_kr(conjg(transpose(U_sp)), U_sp)
   tr_err = Zero
   do i=1,nsp
     do j=1,nsp
@@ -4295,7 +4389,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
       call unpack_kappa_vec_kr(mk, nsp, is_ku, nPairs, pair_pq, nRot, z_roots(:, i), kappa_mat)
 
       ! 1. Orbital commutator relaxation: Delta gamma^{orb,(I)} = gamma_SA * kappa^T - kappa^T * gamma_SA
-      dgamma_orb(:,:) = matmul(gamma_sa_full, transpose(kappa_mat)) - matmul(transpose(kappa_mat), gamma_sa_full)
+      dgamma_orb(:,:) = mm_kr(gamma_sa_full, transpose(kappa_mat)) - mm_kr(transpose(kappa_mat), gamma_sa_full)
       dgamma_orb(:,:) = Half * (dgamma_orb(:,:) + conjg(transpose(dgamma_orb(:,:))))
 
       ! 2. Coupled CI Z-vector relaxation from the directional derivative H'_ci[kappa^(I)], analytic
@@ -4311,7 +4405,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
         do a=1,nDet
           if (abs(root_ene(a) - root_ene(q)) > 1.0e-9_wp) then
             cbar_j(:) = cbar_j(:) - ci_vecs(:, a) * &
-              (dot_product(ci_vecs(:, a), matmul(dH_ci, ci_vecs(:, q))) / (root_ene(a) - root_ene(q)))
+              (dot_product(ci_vecs(:, a), mm_kr(dH_ci, ci_vecs(:, q))) / (root_ene(a) - root_ene(q)))
           end if
         end do
         call compute_active_1rdm_kr(nDet, det_bits, nact_sp, cbar_j, ci_vecs(:, q), gamma_act_r(:,:,1))
@@ -4358,9 +4452,9 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   call mma_allocate(st_label, nRoots, Label='kr_slb')
 
   do a=1,3
-    dip_sp(:,:,a) = matmul(conjg(transpose(U_sp)), matmul(dip_ref(:,:,a), U_sp))
-    L_sp(:,:,a) = matmul(conjg(transpose(U_sp)), matmul(L_ref(:,:,a), U_sp))
-    S_spin_sp(:,:,a) = matmul(conjg(transpose(U_sp)), matmul(S_spin_ref(:,:,a), U_sp))
+    dip_sp(:,:,a) = mm_kr(conjg(transpose(U_sp)), mm_kr(dip_ref(:,:,a), U_sp))
+    L_sp(:,:,a) = mm_kr(conjg(transpose(U_sp)), mm_kr(L_ref(:,:,a), U_sp))
+    S_spin_sp(:,:,a) = mm_kr(conjg(transpose(U_sp)), mm_kr(S_spin_ref(:,:,a), U_sp))
   end do
 
   D_scal_ci(:,:,:) = Zero
@@ -4452,7 +4546,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
     if (no_occ(p) > 1.0e-12_wp) no_cnt = p
   end do
   if (no_cnt == 0) no_cnt = min(mk, max(1_iwp, (ncore_sp + nact_el + 1)/2))
-  C_prim_no(:,:) = matmul(C_prim, U_no)
+  C_prim_no(:,:) = mm_kr(C_prim, U_no)
   do p=1,mk
     no_ene(p) = Half * (eps_sp(2*p - 1) + eps_sp(2*p))
   end do
@@ -4470,40 +4564,223 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   end if
 
   ! ====================================================================
-  ! Write native Fortran Spinor PGA-WFX-2.0 (.krgas.wfx & $MOLCAS_WFX_FILE),
-  ! requested with KRWFx or by setting MOLCAS_WFX_FILE
+  ! Export QTAIM-WFX-3.0 / Spinor PGA-WFX-2.0 (.krgas.wfx & $MOLCAS_WFX_FILE)
+  ! and/or run direct in-memory QTAIM + 3D punctured-Maxwell IQA (KRQTaim)
   ! ====================================================================
-  if (do_wfx) then
-    lu_wfx = IsFreeUnit(81)
-    call molcas_open(lu_wfx, 'KRGASWFX')
-    call write_krgas_wfx_stream(lu_wfx, title_str, rel_ham_str, is_ku, nNuc, atnums, charges, coords, &
-      nPrim_wfx, prim_cnt(1:nPrim_wfx), prim_typ(1:nPrim_wfx), prim_exp(1:nPrim_wfx), mk, C_prim, &
-      no_cnt, C_prim_no(:, 1:no_cnt), no_occ(1:no_cnt), no_ene(1:no_cnt), nElec_tot, nAlpha_wfx, nBeta_wfx, net_chg, &
-      mult_wfx, root_ene_trial(1), virial1, efield, bfield, efg, &
-      nfro_p, nish_p, ngas, gas_pairs(1:ngas), cum_min(1:ngas), cum_max(1:ngas), nact_p, nsec_p, nact_el, &
-      nsp, space_lbl, eps_sp, sa_occ_sp, U_sp, &
-      nRoots, weights(1:nRoots), root_ene_trial(1:nRoots), st_label, &
-      D_scal_ci, D_scal_rlx, D_sz_ci, D_sp_ci, D_sp_rlx, TDM_sp, &
-      dip_unrlx, dip_rlx, dip_tr, ang_tr, spin_tr, zeeman_tr)
-    close(lu_wfx)
+  if (do_wfx .or. do_qtaim) then
+    wfx_qtaim_blk: block
+      logical(kind=iwp) :: has_act_2rdm, can_proj_sub
+      integer(kind=iwp) :: ncore_p_wfx, na2_p, na2_sp, pq_i, rs_i
+      real(kind=wp) :: eps_proj_wfx
+      integer(kind=iwp), allocatable :: act_idx_wfx(:), prim_lxyz_wfx(:,:)
+      real(kind=wp), allocatable :: P_core_wfx(:,:), P_act_wfx(:,:), H_sub_wfx(:,:), ev_sub_wfx(:)
+      real(kind=wp), allocatable :: U_orb_wfx(:,:), C_prim_wfx(:,:), D_ci_wfx(:,:,:), D_rlx_wfx(:,:,:), D_sz_wfx(:,:,:)
+      real(kind=wp), allocatable :: p2_act_flat(:)
+      complex(kind=wp), allocatable :: U_sp_wfx(:,:), gamma_tmp_act(:,:)
+      complex(kind=wp), allocatable :: B_act_wfx(:,:), G2_sp_mat(:,:), T_act_wfx(:,:), P2_c_mat(:,:)
 
-    ext_wfx_path = ''
-    call get_environment_variable('MOLCAS_WFX_FILE', ext_wfx_path)
-    if (len_trim(ext_wfx_path) > 0) then
-      lu_ext = IsFreeUnit(82)
-      open(unit=lu_ext, file=trim(ext_wfx_path), status='replace', action='write', form='formatted')
-      call write_krgas_wfx_stream(lu_ext, title_str, rel_ham_str, is_ku, nNuc, atnums, charges, coords, &
-        nPrim_wfx, prim_cnt(1:nPrim_wfx), prim_typ(1:nPrim_wfx), prim_exp(1:nPrim_wfx), mk, C_prim, &
-        no_cnt, C_prim_no(:, 1:no_cnt), no_occ(1:no_cnt), no_ene(1:no_cnt), nElec_tot, nAlpha_wfx, nBeta_wfx, net_chg, &
-        mult_wfx, root_ene_trial(1), virial1, efield, bfield, efg, &
-        nfro_p, nish_p, ngas, gas_pairs(1:ngas), cum_min(1:ngas), cum_max(1:ngas), nact_p, nsec_p, nact_el, &
-        nsp, space_lbl, eps_sp, sa_occ_sp, U_sp, &
-        nRoots, weights(1:nRoots), root_ene_trial(1:nRoots), st_label, &
-        D_scal_ci, D_scal_rlx, D_sz_ci, D_sp_ci, D_sp_rlx, TDM_sp, &
-        dip_unrlx, dip_rlx, dip_tr, ang_tr, spin_tr, zeeman_tr)
-      close(lu_ext)
-      write(u6,'(1X,A,A)') 'PGA-WFX-2.0 Spinor WFX exported to ', trim(ext_wfx_path)
-    end if
+      call mma_allocate(P_core_wfx, mk, mk, Label='kr_Pcw')
+      call mma_allocate(P_act_wfx, mk, mk, Label='kr_Paw')
+      call mma_allocate(H_sub_wfx, mk, mk, Label='kr_Hsw')
+      call mma_allocate(ev_sub_wfx, mk, Label='kr_esw')
+      call mma_allocate(U_orb_wfx, mk, mk, Label='kr_Uow')
+      call mma_allocate(C_prim_wfx, nPrim_wfx, mk, Label='kr_Cpw')
+      call mma_allocate(U_sp_wfx, nsp, nsp, Label='kr_Usw')
+      call mma_allocate(D_ci_wfx, mk, mk, nRoots, Label='kr_Dcw')
+      call mma_allocate(D_rlx_wfx, mk, mk, nRoots, Label='kr_Drw')
+      call mma_allocate(D_sz_wfx, mk, mk, nRoots, Label='kr_Dzw')
+      call mma_allocate(act_idx_wfx, max(1_iwp, nact_p), Label='kr_aiw')
+      call mma_allocate(p2_act_flat, max(1_iwp, nact_p*nact_p*nact_p*nact_p), Label='kr_p2f')
+      call mma_allocate(prim_lxyz_wfx, 3_iwp, nPrim_wfx, Label='kr_plx')
+
+      do k=1,nPrim_wfx
+        prim_lxyz_wfx(1, k) = WFX_LXYZ(1, prim_typ(k))
+        prim_lxyz_wfx(2, k) = WFX_LXYZ(2, prim_typ(k))
+        prim_lxyz_wfx(3, k) = WFX_LXYZ(3, prim_typ(k))
+      end do
+
+      ncore_p_wfx = nfro_p + nish_p
+      P_core_wfx(:,:) = Zero
+      P_act_wfx(:,:)  = Zero
+      do q=1,mk
+        do p=1,mk
+          do k=1,ncore_sp
+            P_core_wfx(p, q) = P_core_wfx(p, q) + Half * real( &
+              U_sp(2*p-1, k) * conjg(U_sp(2*q-1, k)) + U_sp(2*p, k) * conjg(U_sp(2*q, k)), kind=wp)
+          end do
+          do k=act_off+1,act_off+nact_sp
+            P_act_wfx(p, q) = P_act_wfx(p, q) + Half * real( &
+              U_sp(2*p-1, k) * conjg(U_sp(2*q-1, k)) + U_sp(2*p, k) * conjg(U_sp(2*q, k)), kind=wp)
+          end do
+        end do
+      end do
+      P_core_wfx(:,:) = Half * (P_core_wfx(:,:) + transpose(P_core_wfx(:,:)))
+      P_act_wfx(:,:)  = Half * (P_act_wfx(:,:)  + transpose(P_act_wfx(:,:)))
+      eps_proj_wfx = max( &
+        maxval(abs(mm_kr(P_core_wfx, P_core_wfx) - P_core_wfx)), &
+        maxval(abs(mm_kr(P_act_wfx,  P_act_wfx)  - P_act_wfx)))
+
+      has_act_2rdm = .false.
+      act_idx_wfx(:) = 1_iwp
+      p2_act_flat(:) = Zero
+      can_proj_sub = (.not. is_ku) .and. (eps_proj_wfx < 1.0e-7_wp)
+      if (can_proj_sub) then
+        H_sub_wfx(:,:) = -Two * P_core_wfx(:,:) - P_act_wfx(:,:)
+        call dsyev_wrap_kr(mk, H_sub_wfx, ev_sub_wfx, U_orb_wfx)
+        if (ncore_p_wfx > 0) then
+          if (maxval(abs(ev_sub_wfx(1:ncore_p_wfx) + Two)) > 1.0e-6_wp) can_proj_sub = .false.
+        end if
+        if (nact_p > 0) then
+          if (maxval(abs(ev_sub_wfx(ncore_p_wfx+1:ncore_p_wfx+nact_p) + One)) > 1.0e-6_wp) can_proj_sub = .false.
+        end if
+      end if
+
+      if (can_proj_sub) then
+        C_prim_wfx(:,:) = mm_kr(C_prim, U_orb_wfx)
+        U_sp_wfx(:,:) = CZ
+        do k=1,nsp
+          do p=1,mk
+            do q=1,mk
+              U_sp_wfx(2*p-1, k) = U_sp_wfx(2*p-1, k) + cmplx(U_orb_wfx(q, p), Zero, kind=wp) * U_sp(2*q-1, k)
+              U_sp_wfx(2*p,   k) = U_sp_wfx(2*p,   k) + cmplx(U_orb_wfx(q, p), Zero, kind=wp) * U_sp(2*q,   k)
+            end do
+          end do
+        end do
+        do i=1,nRoots
+          D_ci_wfx(:,:,i)  = mm_kr(transpose(U_orb_wfx), mm_kr(D_scal_ci(:,:,i), U_orb_wfx))
+          D_rlx_wfx(:,:,i) = mm_kr(transpose(U_orb_wfx), mm_kr(D_scal_rlx(:,:,i), U_orb_wfx))
+          D_sz_wfx(:,:,i)  = mm_kr(transpose(U_orb_wfx), mm_kr(D_sz_ci(:,:,i), U_orb_wfx))
+          D_ci_wfx(:,:,i)  = Half * (D_ci_wfx(:,:,i)  + transpose(D_ci_wfx(:,:,i)))
+          D_rlx_wfx(:,:,i) = Half * (D_rlx_wfx(:,:,i) + transpose(D_rlx_wfx(:,:,i)))
+          D_sz_wfx(:,:,i)  = Half * (D_sz_wfx(:,:,i)  + transpose(D_sz_wfx(:,:,i)))
+        end do
+        if (nact_p > 0) then
+          has_act_2rdm = .true.
+          do p=1,nact_p
+            act_idx_wfx(p) = ncore_p_wfx + p
+          end do
+          na2_p  = nact_p * nact_p
+          na2_sp = nact_sp * nact_sp
+          call mma_allocate(gamma_tmp_act, nact_sp, nact_sp, Label='kr_gta')
+          call mma_allocate(B_act_wfx, na2_p, na2_sp, Label='kr_Baw')
+          call mma_allocate(G2_sp_mat, na2_sp, na2_sp, Label='kr_G2m')
+          call mma_allocate(T_act_wfx, na2_p, na2_sp, Label='kr_Taw')
+          call mma_allocate(P2_c_mat, na2_p, na2_p, Label='kr_P2m')
+
+          p = iRoot_idx(1)
+          call compute_sa_active_2rdm_kr(nDet, det_bits, nact_sp, 1_iwp, [One], ci_vecs(:, p:p), &
+                                         gamma_tmp_act, Gamma2_r)
+          do s=1,nact_sp
+            do r=1,nact_sp
+              rs_i = r + (s - 1) * nact_sp
+              do q=1,nact_p
+                do p=1,nact_p
+                  pq_i = p + (q - 1) * nact_p
+                  B_act_wfx(pq_i, rs_i) = &
+                    conjg(U_sp_wfx(2*(ncore_p_wfx+p)-1, act_off+r)) * U_sp_wfx(2*(ncore_p_wfx+q)-1, act_off+s) + &
+                    conjg(U_sp_wfx(2*(ncore_p_wfx+p),   act_off+r)) * U_sp_wfx(2*(ncore_p_wfx+q),   act_off+s)
+                end do
+              end do
+              do q=1,nact_sp
+                do p=1,nact_sp
+                  pq_i = p + (q - 1) * nact_sp
+                  G2_sp_mat(pq_i, rs_i) = Gamma2_r(p, q, r, s)
+                end do
+              end do
+            end do
+          end do
+
+          T_act_wfx(:,:) = mm_kr(B_act_wfx, G2_sp_mat)
+          P2_c_mat(:,:)  = mm_kr(T_act_wfx, transpose(B_act_wfx))
+
+          k = 0
+          do p=1,nact_p
+            do q=1,nact_p
+              do r=1,nact_p
+                do s=1,nact_p
+                  k = k + 1
+                  p2_act_flat(k) = Quart * real( &
+                    P2_c_mat(p + (q-1)*nact_p, r + (s-1)*nact_p) + &
+                    P2_c_mat(q + (p-1)*nact_p, r + (s-1)*nact_p) + &
+                    P2_c_mat(p + (q-1)*nact_p, s + (r-1)*nact_p) + &
+                    P2_c_mat(q + (p-1)*nact_p, s + (r-1)*nact_p), kind=wp)
+                end do
+              end do
+            end do
+          end do
+
+          call mma_deallocate(P2_c_mat)
+          call mma_deallocate(T_act_wfx)
+          call mma_deallocate(G2_sp_mat)
+          call mma_deallocate(B_act_wfx)
+          call mma_deallocate(gamma_tmp_act)
+        end if
+      else
+        C_prim_wfx(:,:)  = C_prim(:,:)
+        U_sp_wfx(:,:)    = U_sp(:,:)
+        D_ci_wfx(:,:,:)  = D_scal_ci(:,:,:)
+        D_rlx_wfx(:,:,:) = D_scal_rlx(:,:,:)
+        D_sz_wfx(:,:,:)  = D_sz_ci(:,:,:)
+      end if
+
+      ext_wfx_path = ''
+      if (do_wfx) then
+        lu_wfx = IsFreeUnit(81)
+        call molcas_open(lu_wfx, 'KRGASWFX')
+        call write_krgas_wfx_stream(lu_wfx, title_str, rel_ham_str, is_ku, nNuc, atnums, charges, coords, &
+          nPrim_wfx, prim_cnt(1:nPrim_wfx), prim_typ(1:nPrim_wfx), prim_exp(1:nPrim_wfx), mk, C_prim_wfx, &
+          no_cnt, C_prim_no(:, 1:no_cnt), no_occ(1:no_cnt), no_ene(1:no_cnt), nElec_tot, nAlpha_wfx, nBeta_wfx, net_chg, &
+          mult_wfx, root_ene_trial(1), virial1, efield, bfield, efg, &
+          nfro_p, nish_p, ngas, gas_pairs(1:ngas), cum_min(1:ngas), cum_max(1:ngas), nact_p, nsec_p, nact_el, &
+          nsp, space_lbl, eps_sp, sa_occ_sp, U_sp_wfx, &
+          nRoots, weights(1:nRoots), root_ene_trial(1:nRoots), st_label, &
+          D_ci_wfx, D_rlx_wfx, D_sz_wfx, has_act_2rdm, act_idx_wfx, p2_act_flat, &
+          D_sp_ci, D_sp_rlx, TDM_sp, &
+          dip_unrlx, dip_rlx, dip_tr, ang_tr, spin_tr, zeeman_tr)
+        close(lu_wfx)
+
+        call get_environment_variable('MOLCAS_WFX_FILE', ext_wfx_path)
+        if (len_trim(ext_wfx_path) > 0) then
+          lu_ext = IsFreeUnit(82)
+          open(unit=lu_ext, file=trim(ext_wfx_path), status='replace', action='write', form='formatted')
+          call write_krgas_wfx_stream(lu_ext, title_str, rel_ham_str, is_ku, nNuc, atnums, charges, coords, &
+            nPrim_wfx, prim_cnt(1:nPrim_wfx), prim_typ(1:nPrim_wfx), prim_exp(1:nPrim_wfx), mk, C_prim_wfx, &
+            no_cnt, C_prim_no(:, 1:no_cnt), no_occ(1:no_cnt), no_ene(1:no_cnt), nElec_tot, nAlpha_wfx, nBeta_wfx, net_chg, &
+            mult_wfx, root_ene_trial(1), virial1, efield, bfield, efg, &
+            nfro_p, nish_p, ngas, gas_pairs(1:ngas), cum_min(1:ngas), cum_max(1:ngas), nact_p, nsec_p, nact_el, &
+            nsp, space_lbl, eps_sp, sa_occ_sp, U_sp_wfx, &
+            nRoots, weights(1:nRoots), root_ene_trial(1:nRoots), st_label, &
+            D_ci_wfx, D_rlx_wfx, D_sz_wfx, has_act_2rdm, act_idx_wfx, p2_act_flat, &
+            D_sp_ci, D_sp_rlx, TDM_sp, &
+            dip_unrlx, dip_rlx, dip_tr, ang_tr, spin_tr, zeeman_tr)
+          close(lu_ext)
+          write(u6,'(1X,A,A)') 'QTAIM-WFX-3.0 / PGA-WFX-2.0 Spinor WFX exported to ', trim(ext_wfx_path)
+        end if
+      end if
+
+      if (do_qtaim) then
+        call run_molcas_qtaim_in_memory( &
+          'KR-SA-GASSCF', trim(st_label(1))//' (ZVEC_RELAXED)', root_ene_trial(1), &
+          nNuc, atnums, charges, coords, &
+          nPrim_wfx, prim_cnt(1:nPrim_wfx), prim_typ(1:nPrim_wfx), prim_lxyz_wfx, prim_exp(1:nPrim_wfx), &
+          mk, C_prim_wfx, D_rlx_wfx(:,:,1), &
+          has_act_2rdm, nact_p, act_idx_wfx, p2_act_flat, trim(ext_wfx_path))
+      end if
+
+      call mma_deallocate(prim_lxyz_wfx)
+      call mma_deallocate(p2_act_flat)
+      call mma_deallocate(act_idx_wfx)
+      call mma_deallocate(D_sz_wfx)
+      call mma_deallocate(D_rlx_wfx)
+      call mma_deallocate(D_ci_wfx)
+      call mma_deallocate(U_sp_wfx)
+      call mma_deallocate(C_prim_wfx)
+      call mma_deallocate(U_orb_wfx)
+      call mma_deallocate(ev_sub_wfx)
+      call mma_deallocate(H_sub_wfx)
+      call mma_deallocate(P_act_wfx)
+      call mma_deallocate(P_core_wfx)
+    end block wfx_qtaim_blk
     if (.false.) write(u6,*) env_val
   end if
 
@@ -4799,7 +5076,7 @@ contains
     s_tr(:) = sgn * 0.1_wp * Vh(:, 1)
     call unpack_kappa_vec_kr(mk, nsp, is_ku, nPairs, pair_pq, nRot, s_tr, kappa_mat)
     call exp_antiherm_kr(nsp, kappa_mat, expK)
-    U_trial(:,:) = matmul(U_sp, expK)
+    U_trial(:,:) = mm_kr(U_sp, expK)
     if (.not. is_ku) call enforce_kramers_pairs_kr(nsp, U_trial)
     call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
                                  nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_trial, .false., &
@@ -4814,7 +5091,7 @@ contains
     real(kind=wp), intent(out) :: e_out
     call unpack_kappa_vec_kr(mk, nsp, is_ku, nPairs, pair_pq, nRot, s_tr, kappa_mat)
     call exp_antiherm_kr(nsp, kappa_mat, expK)
-    U_trial(:,:) = matmul(U_sp, expK)
+    U_trial(:,:) = mm_kr(U_sp, expK)
     if (.not. is_ku) call enforce_kramers_pairs_kr(nsp, U_trial)
     call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
                                  nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_trial, .false., &
@@ -4856,7 +5133,7 @@ contains
       Dr(act_off+1:act_off+nact_sp, act_off+1:act_off+nact_sp) = transpose(g1(:,:))
       Rk(act_off+1:act_off+nact_sp, act_off+1:act_off+nact_sp) = Rk(act_off+1:act_off+nact_sp, act_off+1:act_off+nact_sp) &
                                                                   + weights(ir) * transpose(g1(:,:))
-      rho(:,:) = matmul(U_sp, matmul(Dr, conjg(transpose(U_sp))))
+      rho(:,:) = mm_kr(U_sp, mm_kr(Dr, conjg(transpose(U_sp))))
       call kr_density_parts(nsp, rho, pr, sv)
       call kr_spin_squared(nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, U_sp, S_spin_ref, &
                            ci_vecs(:, iRoot_idx(ir):iRoot_idx(ir)), root_s2(ir))
@@ -4867,7 +5144,7 @@ contains
       write(u6,'(6X,I4,2X,F16.12,4X,F6.2,6X,ES11.3,3(1X,ES12.4),3X,ES11.3)') ir, root_s2(ir), nearest, &
         abs(root_s2(ir) - nearest), sv(1:3), sqrt(pr(3)**2 + pr(4)**2)
     end do
-    rho(:,:) = matmul(U_sp, matmul(Rk, conjg(transpose(U_sp))))
+    rho(:,:) = mm_kr(U_sp, mm_kr(Rk, conjg(transpose(U_sp))))
     call kr_density_parts(nsp, rho, ana_sa, ana_spin)
     write(u6,'(6X,A,ES11.3,A,ES11.3,A,ES11.3,A)') 'Averaged density: time-odd part ', sqrt(ana_sa(3)**2 + ana_sa(4)**2), &
       ' (spin magnetization ', ana_sa(4), ', charge current ', ana_sa(3), ')'
@@ -5015,8 +5292,8 @@ subroutine kr_rotation_parts(mk, nsp, is_ku, nPairs, pair_pq, nRot, U_sp, Rk_sp,
   call mma_allocate(kap, nsp, nsp, Label='kr_rpk')
   call mma_allocate(drho, nsp, nsp, Label='kr_rpd')
   call unpack_kappa_vec_kr(mk, nsp, is_ku, nPairs, pair_pq, nRot, xvec, kap)
-  drho(:,:) = matmul(kap, Rk_sp) - matmul(Rk_sp, kap)
-  drho(:,:) = matmul(U_sp, matmul(drho, conjg(transpose(U_sp))))
+  drho(:,:) = mm_kr(kap, Rk_sp) - mm_kr(Rk_sp, kap)
+  drho(:,:) = mm_kr(U_sp, mm_kr(drho, conjg(transpose(U_sp))))
   call kr_density_parts(nsp, drho, parts, svec)
   call mma_deallocate(drho)
   call mma_deallocate(kap)
@@ -5047,7 +5324,7 @@ subroutine kr_spin_squared(nsp, ncore_sp, nact_sp, act_off, ndet, dets, U_sp, S_
   end do
   acc = cmplx(0.75_wp * nel, Zero, kind=wp)
   do k=1,3
-    sk(:,:) = matmul(conjg(transpose(U_sp)), matmul(S_spin_ref(:,:,k), U_sp))
+    sk(:,:) = mm_kr(conjg(transpose(U_sp)), mm_kr(S_spin_ref(:,:,k), U_sp))
     ! active-active
     do u=1,nact_sp
       do t=1,nact_sp
@@ -5311,14 +5588,14 @@ subroutine kr_lin_derivs(mode, mk, nsp, ncore_sp, nact_sp, act_off, ndet, dets, 
   call mma_allocate(tmp, nsp, nsp, Label='kr_ltmp')
   ! core density U P_c U^+ and core Fock matrix
   Dm(:,:) = CZ
-  if (ncore_sp > 0) Dm(:,:) = matmul(U_sp(:, 1:ncore_sp), conjg(transpose(U_sp(:, 1:ncore_sp))))
+  if (ncore_sp > 0) Dm(:,:) = mm_kr(U_sp(:, 1:ncore_sp), conjg(transpose(U_sp(:, 1:ncore_sp))))
   call kr_jk_ref(mk, nsp, eri_mo, eri_x, Dm, Gm)
   Fcref(:,:) = h2c_ref(:,:) + Gm(:,:)
-  tmp(:,:) = matmul(Fcref, U_sp)
-  Fc0(:,:) = matmul(conjg(transpose(U_sp)), tmp)
+  tmp(:,:) = mm_kr(Fcref, U_sp)
+  Fc0(:,:) = mm_kr(conjg(transpose(U_sp)), tmp)
   FcH(:,:) = Half * (Fc0(:,:) + conjg(transpose(Fc0(:,:))))
-  tmp(:,:) = matmul(h2c_ref, U_sp)
-  hsp(:,:) = matmul(conjg(transpose(U_sp)), tmp)
+  tmp(:,:) = mm_kr(h2c_ref, U_sp)
+  hsp(:,:) = mm_kr(conjg(transpose(U_sp)), tmp)
 
   ! active pair densities M(pq,vw), eri*M, N(pq,tX), and (tX|vw)
   call mma_allocate(Mc, mk2, na2, Label='kr_lMc')
@@ -5349,11 +5626,11 @@ subroutine kr_lin_derivs(mode, mk, nsp, ncore_sp, nact_sp, act_off, ndet, dets, 
         Ptil(act_off+u, act_off+t) = gam(t, u)
       end do
     end do
-    tmp(:,:) = matmul(Ptil, conjg(transpose(U_sp)))
-    Dm(:,:) = matmul(U_sp, tmp)
+    tmp(:,:) = mm_kr(Ptil, conjg(transpose(U_sp)))
+    Dm(:,:) = mm_kr(U_sp, tmp)
     call kr_jk_ref(mk, nsp, eri_mo, eri_x, Dm, Gm)
-    tmp(:,:) = matmul(Gm, U_sp)
-    Fa0(:,:) = matmul(conjg(transpose(U_sp)), tmp)
+    tmp(:,:) = mm_kr(Gm, U_sp)
+    Fa0(:,:) = mm_kr(conjg(transpose(U_sp)), tmp)
     call mma_allocate(Jac, nRot, nRot, Label='kr_lJac')
     call mma_allocate(Y, ndet, nRoots, Label='kr_lY')
     call mma_allocate(dc, ndet, nRoots, Label='kr_ldc')
@@ -5392,7 +5669,7 @@ subroutine kr_lin_derivs(mode, mk, nsp, ncore_sp, nact_sp, act_off, ndet, dets, 
       xvec(:) = Gen_x(1:nRot, nu)
     end if
     call unpack_kappa_vec_kr(mk, nsp, is_ku, nPairs, pair_pq, nRot, xvec, Tg)
-    dU(:,:) = matmul(U_sp, Tg)
+    dU(:,:) = mm_kr(U_sp, Tg)
 
     ! core density: dD_c = U [Tg, P_c] U^+, nonzero only for core / non-core rotations
     C1(:,:) = CZ
@@ -5409,16 +5686,16 @@ subroutine kr_lin_derivs(mode, mk, nsp, ncore_sp, nact_sp, act_off, ndet, dets, 
         end if
       end do
     end do
-    dFc0(:,:) = matmul(Fc0, Tg) - matmul(Tg, Fc0)
+    dFc0(:,:) = mm_kr(Fc0, Tg) - mm_kr(Tg, Fc0)
     if (core_blk) then
-      tmp(:,:) = matmul(C1, conjg(transpose(U_sp)))
-      Dm(:,:) = matmul(U_sp, tmp)
+      tmp(:,:) = mm_kr(C1, conjg(transpose(U_sp)))
+      Dm(:,:) = mm_kr(U_sp, tmp)
       call kr_jk_ref(mk, nsp, eri_mo, eri_x, Dm, Gm)
-      tmp(:,:) = matmul(Gm, U_sp)
-      dFc0(:,:) = dFc0(:,:) + matmul(conjg(transpose(U_sp)), tmp)
+      tmp(:,:) = mm_kr(Gm, U_sp)
+      dFc0(:,:) = dFc0(:,:) + mm_kr(conjg(transpose(U_sp)), tmp)
     end if
     dFcH(:,:) = Half * (dFc0(:,:) + conjg(transpose(dFc0(:,:))))
-    dhs(:,:) = matmul(hsp, Tg) - matmul(Tg, hsp)
+    dhs(:,:) = mm_kr(hsp, Tg) - mm_kr(Tg, hsp)
     de_core = Zero
     do i=1,ncore_sp
       de_core = de_core + Half * real(dhs(i, i) + dFcH(i, i), kind=wp)
@@ -5485,17 +5762,17 @@ subroutine kr_lin_derivs(mode, mk, nsp, ncore_sp, nact_sp, act_off, ndet, dets, 
     dgam(:,:) = Half * (dgam(:,:) + conjg(transpose(dgam(:,:))))
 
     ! active density and Fock matrix: dD_a = U ([Tg, P~] + dP~) U^+
-    C1(:,:) = matmul(Tg, Ptil) - matmul(Ptil, Tg)
+    C1(:,:) = mm_kr(Tg, Ptil) - mm_kr(Ptil, Tg)
     do u=1,nact_sp
       do t=1,nact_sp
         C1(act_off+u, act_off+t) = C1(act_off+u, act_off+t) + dgam(t, u)
       end do
     end do
-    tmp(:,:) = matmul(C1, conjg(transpose(U_sp)))
-    Dm(:,:) = matmul(U_sp, tmp)
+    tmp(:,:) = mm_kr(C1, conjg(transpose(U_sp)))
+    Dm(:,:) = mm_kr(U_sp, tmp)
     call kr_jk_ref(mk, nsp, eri_mo, eri_x, Dm, Gm)
-    tmp(:,:) = matmul(Gm, U_sp)
-    dFa0(:,:) = matmul(Fa0, Tg) - matmul(Tg, Fa0) + matmul(conjg(transpose(U_sp)), tmp)
+    tmp(:,:) = mm_kr(Gm, U_sp)
+    dFa0(:,:) = mm_kr(Fa0, Tg) - mm_kr(Tg, Fa0) + mm_kr(conjg(transpose(U_sp)), tmp)
     dFt(:,:) = Half * ((dFc0(:,:) + dFa0(:,:)) + conjg(transpose(dFc0(:,:) + dFa0(:,:))))
 
     ! generalized Fock matrix (build_generalized_fock_kr) and the gradient
@@ -5661,7 +5938,7 @@ subroutine kr_tr_step(n, h, Vh, g, delta, s, lam)
   call mma_allocate(gt, n, Label='kr_trg')
   call mma_allocate(st, n, Label='kr_trs')
   call mma_allocate(act, n, Label='kr_tra')
-  gt(:) = matmul(g, Vh)
+  gt(:) = mm_kr(g, Vh)
   call kr_step_modes(n, h, gt, act)
   lam = Zero
   st(:) = Zero
@@ -5696,7 +5973,7 @@ subroutine kr_tr_step(n, h, Vh, g, delta, s, lam)
       where (act) st = -gt / (h + lam)
     end if
   end if
-  s(:) = matmul(Vh, st)
+  s(:) = mm_kr(Vh, st)
   call mma_deallocate(act)
   call mma_deallocate(st)
   call mma_deallocate(gt)
@@ -5737,7 +6014,7 @@ subroutine kr_newton_step(n, h, Vh, g, s, hmin_r, n_used)
   integer(kind=iwp) :: k
   call mma_allocate(gt, n, Label='kr_nwg')
   call mma_allocate(act, n, Label='kr_nwa')
-  gt(:) = matmul(g, Vh)
+  gt(:) = mm_kr(g, Vh)
   call kr_step_modes(n, h, gt, act)
   hmin_r = huge(One)
   n_used = 0
@@ -5754,7 +6031,7 @@ subroutine kr_newton_step(n, h, Vh, g, s, hmin_r, n_used)
       gt(k) = Zero
     end if
   end do
-  s(:) = matmul(Vh, gt)
+  s(:) = mm_kr(Vh, gt)
   call mma_deallocate(act)
   call mma_deallocate(gt)
 end subroutine kr_newton_step

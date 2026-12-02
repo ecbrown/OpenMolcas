@@ -18,14 +18,18 @@ module wfx_export
 use Definitions, only: wp, iwp, u6
 use Constants, only: Zero, One, Two, Three, Four, Half, Quart, Pi, TwoP34
 use stdalloc, only: mma_allocate, mma_deallocate
-use Index_Functions, only: C_Ind3, nTri_Elem, nTri_Elem1
+use Index_Functions, only: C_Ind3, iTri, nTri_Elem, nTri_Elem1
+use Molcas, only: LenIn, MxOrb, MxRoot, MxSym
+use RASDim, only: MxTit
 use Symmetry_Info, only: nIrrep, Mul
 use rassi_data, only: NBASF, NTDMZZ
 use rassi_aux, only: iDisk_TDM
 use rassi_global_arrays, only: JBNUM, LROOT
-use Cntrl, only: ICOMP, IDCMO, IFSO, IRREP, ISTAT, iTOC15, JBNAME, LuIph, LuTDM, MLTPLT, NJOB, NPROP, NSTATE, PNAME, PTYPE
+use Cntrl, only: EMIN, ICOMP, IDCMO, IFQTAIM, IFSO, IFWFX, IRREP, ISTAT, iTOC15, JBNAME, LuIph, LuTDM, &
+                 MLTPLT, NJOB, NPROP, NSTATE, PNAME, PTYPE
 use OneDat, only: sNoNuc, sNoOri
 use wigner_util, only: dclebs
+use qtaim_molcas_bridge, only: QTAIM_KEITH_LXYZ, qtaim_keith_type_from_lxyz, run_molcas_qtaim_in_memory
 #ifdef _HDF5_
 use mh5, only: mh5_close_file, mh5_fetch_dset, mh5_is_hdf5, mh5_open_file_r
 #endif
@@ -34,13 +38,7 @@ implicit none
 private
 public :: Export_RASSI_WFX
 
-integer(kind=iwp), parameter :: WFX_LXYZ(3,35) = reshape([ &
-  0,0,0, &
-  1,0,0, 0,1,0, 0,0,1, &
-  2,0,0, 0,2,0, 0,0,2, 1,1,0, 1,0,1, 0,1,1, &
-  3,0,0, 0,3,0, 0,0,3, 2,1,0, 2,0,1, 0,2,1, 1,2,0, 1,0,2, 0,1,2, 1,1,1, &
-  4,0,0, 0,4,0, 0,0,4, 3,1,0, 3,0,1, 1,3,0, 0,3,1, 1,0,3, 0,1,3, 2,2,0, 2,0,2, 0,2,2, 2,1,1, 1,2,1, 1,1,2 &
-], [3,35])
+integer(kind=iwp), parameter :: WFX_LXYZ(3,84) = QTAIM_KEITH_LXYZ
 
 character(len=2), parameter :: ELEM_SYM(0:36) = [ &
   'Bq','H ','He','Li','Be','B ','C ','N ','O ','F ','Ne', &
@@ -48,18 +46,43 @@ character(len=2), parameter :: ELEM_SYM(0:36) = [ &
   'Ti','V ','Cr','Mn','Fe','Co','Ni','Cu','Zn','Ga','Ge', &
   'As','Se','Br','Kr']
 
+interface mm_wfx
+  module procedure rmm22_wfx, rmm21_wfx
+end interface mm_wfx
+
 contains
+
+function rmm22_wfx(A, B) result(C)
+  real(kind=wp), intent(in) :: A(:,:), B(:,:)
+  real(kind=wp) :: C(size(A, 1), size(B, 2))
+  integer(kind=iwp) :: m, n, k
+  external :: dgemm_
+  m = size(A, 1)
+  k = size(A, 2)
+  n = size(B, 2)
+  C(:,:) = Zero
+  if ((m > 0) .and. (n > 0) .and. (k > 0)) then
+    call dgemm_('N', 'N', m, n, k, One, A, m, B, k, Zero, C, m)
+  end if
+end function rmm22_wfx
+
+function rmm21_wfx(A, x) result(y)
+  real(kind=wp), intent(in) :: A(:,:), x(:)
+  real(kind=wp) :: y(size(A, 1))
+  integer(kind=iwp) :: m, n
+  external :: dgemv_
+  m = size(A, 1)
+  n = size(A, 2)
+  y(:) = Zero
+  if ((m > 0) .and. (n > 0)) then
+    call dgemv_('N', m, n, One, A, m, x, 1_iwp, Zero, y, 1_iwp)
+  end if
+end function rmm21_wfx
 
 pure function wfx_type_code(lx, ly, lz) result(tcode)
   integer(kind=iwp), intent(in) :: lx, ly, lz
-  integer(kind=iwp) :: tcode, k
-  tcode = 0
-  do k=1,35
-    if ((WFX_LXYZ(1,k) == lx) .and. (WFX_LXYZ(2,k) == ly) .and. (WFX_LXYZ(3,k) == lz)) then
-      tcode = k
-      return
-    end if
-  end do
+  integer(kind=iwp) :: tcode
+  tcode = qtaim_keith_type_from_lxyz(lx, ly, lz)
 end function wfx_type_code
 
 pure function dblfac_wfx(n) result(res)
@@ -126,8 +149,8 @@ end function kin1d_wfx
 subroutine build_real_spherical_wfx(lTarget, cspf, P_out)
   integer(kind=iwp), intent(in) :: lTarget
   logical(kind=iwp), intent(in) :: cspf
-  real(kind=wp), intent(out) :: P_out(15, -4:4)
-  real(kind=wp) :: P0(15), P1(15), Pcur(15, -4:4)
+  real(kind=wp), intent(out) :: P_out(28, -6:6)
+  real(kind=wp) :: P0(28), P1(28), Pcur(28, -6:6)
   integer(kind=iwp) :: n, n1, n0, ix, iy, iz, m, mp, mm, ijx, ijy, ijz, jx, jy, jz, nt, k
   real(kind=wp) :: f1, f2, fact, c0, cm, rmax, tmp, df, t
 
@@ -276,18 +299,219 @@ subroutine Transpose_TDM_wfx(TDM, Symmetry, nSym, nBas)
   call mma_deallocate(Tmp)
 end subroutine Transpose_TDM_wfx
 
+pure function p2_val_wfx(P, PA, t0, u0, v0, x0) result(val)
+  real(kind=wp), intent(in) :: P(*), PA(*)
+  integer(kind=iwp), intent(in) :: t0, u0, v0, x0
+  real(kind=wp) :: val
+  integer(kind=iwp) :: a, b, c, d, tmp, tuvx
+  a = t0
+  b = u0
+  c = v0
+  d = x0
+  if (a < b) then
+    tmp = a; a = b; b = tmp
+    tmp = c; c = d; d = tmp
+  end if
+  if (iTri(a, b) < iTri(max(c, d), min(c, d))) then
+    tmp = a; a = c; c = tmp
+    tmp = b; b = d; d = tmp
+    if (a < b) then
+      tmp = a; a = b; b = tmp
+      tmp = c; c = d; d = tmp
+    end if
+  end if
+  tuvx = iTri(iTri(a, b), iTri(max(c, d), min(c, d)))
+  if (c == d) then
+    val = Two * P(tuvx)
+  else if (c > d) then
+    val = P(tuvx) + PA(tuvx)
+  else
+    val = P(tuvx) - PA(tuvx)
+  end if
+end function p2_val_wfx
+
+subroutine load_state1_active_2rdm_wfx(nSym, nBas, nbast, EigVec, D_ci_mo1, &
+                                       has_act_2rdm, nAct_out, act_idx_1based, p2_act_flat)
+  integer(kind=iwp), intent(in) :: nSym, nBas(nSym), nbast
+  real(kind=wp), intent(in) :: EigVec(NSTATE, NSTATE), D_ci_mo1(nbast, nbast)
+  logical(kind=iwp), intent(out) :: has_act_2rdm
+  integer(kind=iwp), intent(out) :: nAct_out
+  integer(kind=iwp), allocatable, intent(out) :: act_idx_1based(:)
+  real(kind=wp), allocatable, intent(out) :: p2_act_flat(:)
+
+  integer(kind=iwp) :: k_dom, iRoot_job, iad, jdisk, toc15_loc(30)
+  integer(kind=iwp) :: nacte_l, mplet_l, nsym_l, lsym_l, nconf_l, lrot_l, nroot_l, nhol1_l, nele3_l, ipt2_l
+  integer(kind=iwp) :: nfro_l(MxSym), nish_l(MxSym), nash_l(MxSym), ndel_l(MxSym), nbas_l(MxSym)
+  integer(kind=iwp) :: nrs1_l(MxSym), nrs2_l(MxSym), nrs3_l(MxSym), iroot_l(MxRoot)
+  integer(kind=iwp) :: nacpar_l, nacpr2_l, isym, a, u, v, r, s, k, ioff_mo, cur_act(8)
+  real(kind=wp) :: enuc_dum, rdum(1), err_d1
+  character(len=LenIn+8), allocatable :: bname_l(:)
+  character(len=2) :: head_l(72)
+  character(len=4) :: title_l(18, MxTit)
+  real(kind=wp), allocatable :: wgt_l(:), Dtmp(:), DStmp(:), Ptmp(:), PAtmp(:), p2_sym(:,:,:,:)
+  integer(kind=iwp), allocatable :: L2O(:)
+
+  has_act_2rdm = .false.
+  nAct_out = 0
+  call mma_allocate(act_idx_1based, 1_iwp, Label='wfx_ai0')
+  call mma_allocate(p2_act_flat, 1_iwp, Label='wfx_p20')
+  act_idx_1based(1) = 1_iwp
+  p2_act_flat(1) = Zero
+
+  if (NSTATE < 1) return
+  k_dom = maxloc(abs(EigVec(1:NSTATE, 1)), dim=1)
+  if (abs(EigVec(k_dom, 1))**2 < (One - 1.0e-10_wp)) return
+  if (JBNUM(k_dom) /= 1_iwp) return
+#ifdef _HDF5_
+  if (mh5_is_hdf5(JBNAME(1))) return
+#endif
+
+  call DANAME(LuIph, JBNAME(1))
+  iad = 0
+  call IDAFILE(LuIph, 2, toc15_loc, 30, iad)
+  if (IDCMO(1) /= toc15_loc(2)) then
+    call DACLOS(LuIph)
+    return
+  end if
+
+  call mma_allocate(bname_l, MxOrb, Label='wfx_bnl')
+  call mma_allocate(wgt_l, MxRoot, Label='wfx_wgl')
+  iad = toc15_loc(1)
+  call WR_RASSCF_Info(LuIph, 2, iad, nacte_l, mplet_l, nsym_l, lsym_l, nfro_l, nish_l, nash_l, ndel_l, nbas_l, MxSym, &
+                      bname_l, (LenIn+8)*MxOrb, nconf_l, head_l, 2*72, title_l, 4*MxTit*18, enuc_dum, &
+                      lrot_l, nroot_l, iroot_l, MxRoot, nrs1_l, nrs2_l, nrs3_l, nhol1_l, nele3_l, ipt2_l, wgt_l)
+  call mma_deallocate(wgt_l)
+  call mma_deallocate(bname_l)
+
+  nAct_out = sum(nash_l(1:nSym))
+  iRoot_job = LROOT(k_dom)
+  if (iRoot_job <= 0) iRoot_job = k_dom - ISTAT(1) + 1
+  if ((nsym_l /= nSym) .or. (nAct_out <= 0) .or. (iRoot_job < 1) .or. (iRoot_job > lrot_l)) then
+    nAct_out = 0
+    call DACLOS(LuIph)
+    return
+  end if
+
+  nacpar_l = nTri_Elem(nAct_out)
+  nacpr2_l = nTri_Elem(nacpar_l)
+  call mma_allocate(Dtmp, nacpar_l, Label='wfx_dtp')
+  call mma_allocate(DStmp, nacpar_l, Label='wfx_dst')
+  call mma_allocate(Ptmp, max(1_iwp, nacpr2_l), Label='wfx_ptp')
+  call mma_allocate(PAtmp, max(1_iwp, nacpr2_l), Label='wfx_pat')
+  Ptmp(:) = Zero
+  PAtmp(:) = Zero
+
+  jdisk = toc15_loc(3)
+  do k=1,iRoot_job-1
+    call DDAFILE(LuIph, 0, rdum, nacpar_l, jdisk)
+    call DDAFILE(LuIph, 0, rdum, nacpar_l, jdisk)
+    call DDAFILE(LuIph, 0, rdum, nacpr2_l, jdisk)
+    call DDAFILE(LuIph, 0, rdum, nacpr2_l, jdisk)
+  end do
+  call DDAFILE(LuIph, 2, Dtmp, nacpar_l, jdisk)
+  call DDAFILE(LuIph, 2, DStmp, nacpar_l, jdisk)
+  call DDAFILE(LuIph, 2, Ptmp, nacpr2_l, jdisk)
+  call DDAFILE(LuIph, 2, PAtmp, nacpr2_l, jdisk)
+  call DACLOS(LuIph)
+
+  call mma_deallocate(act_idx_1based)
+  call mma_allocate(act_idx_1based, nAct_out, Label='wfx_aci')
+  call mma_allocate(L2O, nAct_out, Label='wfx_l2o')
+
+  u = 0
+  ioff_mo = 0
+  do isym=1,nSym
+    do a=1,nash_l(isym)
+      u = u + 1
+      act_idx_1based(u) = ioff_mo + nfro_l(isym) + nish_l(isym) + a
+    end do
+    ioff_mo = ioff_mo + nBas(isym)
+  end do
+
+  cur_act(:) = 0
+  do isym=2,nSym
+    cur_act(isym) = cur_act(isym-1) + nash_l(isym-1)
+  end do
+  k = 0
+  do isym=1,nSym
+    do a=1,nrs1_l(isym)
+      k = k + 1
+      cur_act(isym) = cur_act(isym) + 1
+      L2O(k) = cur_act(isym)
+    end do
+  end do
+  do isym=1,nSym
+    do a=1,nrs2_l(isym)
+      k = k + 1
+      cur_act(isym) = cur_act(isym) + 1
+      L2O(k) = cur_act(isym)
+    end do
+  end do
+  do isym=1,nSym
+    do a=1,nrs3_l(isym)
+      k = k + 1
+      cur_act(isym) = cur_act(isym) + 1
+      L2O(k) = cur_act(isym)
+    end do
+  end do
+
+  if (k == nAct_out) then
+    err_d1 = Zero
+    do u=1,nAct_out
+      do v=1,nAct_out
+        err_d1 = max(err_d1, abs(Dtmp(iTri(u, v)) - D_ci_mo1(act_idx_1based(L2O(u)), act_idx_1based(L2O(v)))))
+      end do
+    end do
+    if (err_d1 < 1.0e-7_wp) then
+      call mma_allocate(p2_sym, nAct_out, nAct_out, nAct_out, nAct_out, Label='wfx_p2s')
+      do s=1,nAct_out
+        do r=1,nAct_out
+          do v=1,nAct_out
+            do u=1,nAct_out
+              p2_sym(L2O(u), L2O(v), L2O(r), L2O(s)) = p2_val_wfx(Ptmp, PAtmp, u, v, r, s)
+            end do
+          end do
+        end do
+      end do
+      call mma_deallocate(p2_act_flat)
+      call mma_allocate(p2_act_flat, nAct_out*nAct_out*nAct_out*nAct_out, Label='wfx_p2f')
+      k = 0
+      do u=1,nAct_out
+        do v=1,nAct_out
+          do r=1,nAct_out
+            do s=1,nAct_out
+              k = k + 1
+              p2_act_flat(k) = p2_sym(u, v, r, s)
+            end do
+          end do
+        end do
+      end do
+      call mma_deallocate(p2_sym)
+      has_act_2rdm = .true.
+    end if
+  end if
+
+  if (.not. has_act_2rdm) nAct_out = 0
+  call mma_deallocate(L2O)
+  call mma_deallocate(PAtmp)
+  call mma_deallocate(Ptmp)
+  call mma_deallocate(DStmp)
+  call mma_deallocate(Dtmp)
+end subroutine load_state1_active_2rdm_wfx
+
 subroutine write_wfx_stream(lu, nNuc, atnums, charges, coords, nPrim_wfx, prim_cnt, prim_typ, prim_exp, &
                             nbast, C_prim, no_cnt, C_prim_no, no_occ, no_ene, nElec, nAlpha, nBeta, net_chg, &
                             mult1, E1, virial1, efield, bfield, efg, nState, st_mult, st_irrep, st_weight, &
                             ENERGY, st_label, D_ci_mo, has_rlx, D_rlx_mo, has_spin, D_spin_mo, &
+                            has_act_2rdm, nAct_2rdm, act_idx_2rdm, p2_act_flat, &
                             has_tdm, TDM_mo, has_wetdm, WETDM_mo, has_dip, EDIP, has_vel, VELDIP, &
                             has_ang, ANGMOM, has_amfi, AMFI)
   integer(kind=iwp), intent(in) :: lu, nNuc, atnums(nNuc), nPrim_wfx, prim_cnt(nPrim_wfx), prim_typ(nPrim_wfx)
-  integer(kind=iwp), intent(in) :: nbast, no_cnt, nElec, nAlpha, nBeta, mult1, nState
+  integer(kind=iwp), intent(in) :: nbast, no_cnt, nElec, nAlpha, nBeta, mult1, nState, nAct_2rdm, act_idx_2rdm(*)
   integer(kind=iwp), intent(in) :: st_mult(nState), st_irrep(nState)
-  logical(kind=iwp), intent(in) :: has_rlx(nState), has_spin(nState), has_tdm(nState,nState), has_wetdm(nState,nState)
+  logical(kind=iwp), intent(in) :: has_rlx(nState), has_spin(nState), has_act_2rdm, has_tdm(nState,nState), has_wetdm(nState,nState)
   logical(kind=iwp), intent(in) :: has_dip, has_vel, has_ang, has_amfi
-  real(kind=wp), intent(in) :: charges(nNuc), coords(3,nNuc), prim_exp(nPrim_wfx)
+  real(kind=wp), intent(in) :: charges(nNuc), coords(3,nNuc), prim_exp(nPrim_wfx), p2_act_flat(*)
   real(kind=wp), intent(in) :: C_prim(nPrim_wfx, nbast), C_prim_no(nPrim_wfx, no_cnt), no_occ(no_cnt), no_ene(no_cnt)
   real(kind=wp), intent(in) :: net_chg, E1, virial1, efield(3), bfield(3), efg(6)
   real(kind=wp), intent(in) :: st_weight(nState), ENERGY(nState)
@@ -411,10 +635,20 @@ subroutine write_wfx_stream(lu, nNuc, atnums, charges, coords, nPrim_wfx, prim_c
   write(lu,'(1X,ES23.15E3)') virial1
   write(lu,'(A)') '</Virial Ratio (-V/T)>'
 
-  ! ==================== PGA-WFX-2.0 EXTENDED TAGS ====================
+  ! ==================== QTAIM-WFX-3.0 / PGA-WFX-2.0 EXTENDED TAGS ====================
+  write(lu,'(A)') '<QTAIM Extended WFX Version>'
+  write(lu,'(A)') ' QTAIM-WFX-3.0 OPENMOLCAS'
+  write(lu,'(A)') '</QTAIM Extended WFX Version>'
+
   write(lu,'(A)') '<PGA Extended WFX Version>'
   write(lu,'(A)') ' PGA-WFX-2.0 OPENMOLCAS'
   write(lu,'(A)') '</PGA Extended WFX Version>'
+
+  write(lu,'(A)') '<Primitive Exponents Lx Ly Lz>'
+  do k=1,nPrim_wfx
+    write(lu,'(3(1X,I4))') WFX_LXYZ(1, prim_typ(k)), WFX_LXYZ(2, prim_typ(k)), WFX_LXYZ(3, prim_typ(k))
+  end do
+  write(lu,'(A)') '</Primitive Exponents Lx Ly Lz>'
 
   write(lu,'(A)') '<Field Sign Convention>'
   write(lu,'(A)') ' FieldSignConvention: H_int = -mu.E'
@@ -490,6 +724,17 @@ subroutine write_wfx_stream(lu, nNuc, atnums, charges, coords, nPrim_wfx, prim_c
     end if
   end do
   write(lu,'(A)') '</State Specific 1-RDMs>'
+
+  if (has_act_2rdm .and. (nAct_2rdm > 0)) then
+    write(lu,'(A)') '<Active 2-RDMs>'
+    write(lu,'(1X,I0)') nAct_2rdm
+    write(lu,'(10(1X,I6))') (act_idx_2rdm(k), k=1,nAct_2rdm)
+    write(lu,'(A)') '<2RDM Block>'
+    write(lu,'(1X,I0)') 1_iwp
+    write(lu,'(5(1X,ES23.15E3))') (p2_act_flat(k), k=1,nAct_2rdm*nAct_2rdm*nAct_2rdm*nAct_2rdm)
+    write(lu,'(A)') '</2RDM Block>'
+    write(lu,'(A)') '</Active 2-RDMs>'
+  end if
 
   write(lu,'(A)') '<Transition 1-RDMs>'
   do i=1,nState
@@ -580,18 +825,19 @@ subroutine Export_RASSI_WFX(PROP, ENERGY, EigVec, OVLP, NSS, USOR, USOI, SOENE)
   integer(kind=iwp) :: cid, ibas, ltag, mtag, lang, mpl, lyz, lx, ly, lz, tcode, key_match
   integer(kind=iwp) :: kp, a, b, iState, jState, job1, job2, iSym1, iSym2, iSy12, iEmpty, iGo
   integer(kind=iwp) :: mult1, nElec, nAlpha, nBeta, no_cnt, mult_cnt(20), nEF, nRlx, iRlx, iRootJob
-  integer(kind=iwp) :: lu_wfx, lu_ext, iProp
+  integer(kind=iwp) :: lu_wfx, lu_ext, iProp, nAct_2rdm
 #ifdef _HDF5_
   integer(kind=iwp) :: refwfn_id
 #endif
-  logical(kind=iwp) :: cspf, found_ef, found_rlx, found_orbe, isZero(3), has_dip, has_vel, has_ang, has_amfi
+  logical(kind=iwp) :: cspf, found_ef, found_rlx, found_orbe, isZero(3), has_dip, has_vel, has_ang, has_amfi, has_act_2rdm
   real(kind=wp) :: f1, f2, ncon, pwr, pro_ab, sum_ab, crad, wang, weight, err_ovlp, T1_kin, virial1, net_chg
   real(kind=wp) :: S1_sp, S2_sp, ms_ref, fact_we, cg_we, scale_we, efield(3), bfield(3), efg(6)
   character(len=512) :: ext_wfx_path
+  character(len=32) :: qtaim_st_lbl
   character(len=8) :: Label
 
   integer(kind=iwp), allocatable :: atnums(:), bf_ids(:,:), prim_ids(:,:), qm_map(:), prim_cnt(:), prim_typ(:)
-  integer(kind=iwp), allocatable :: st_mult(:), st_irrep(:), rlx_meta(:,:)
+  integer(kind=iwp), allocatable :: st_mult(:), st_irrep(:), rlx_meta(:,:), act_idx_2rdm(:), prim_lxyz(:,:)
   logical(kind=iwp), allocatable :: prim_done(:), has_rlx(:), has_spin(:), has_tdm(:,:), has_wetdm(:,:)
   character(len=12), allocatable :: st_label(:)
   real(kind=wp), allocatable :: charges(:), coords(:,:), sm(:,:), prims(:,:), prim_norm(:), prim_exp(:)
@@ -600,8 +846,8 @@ subroutine Export_RASSI_WFX(PROP, ENERGY, EigVec, OVLP, NSS, USOR, USOI, SOENE)
   real(kind=wp), allocatable :: TDMZZ(:), TSDMZZ(:), WDMZZ(:), TDMIJ(:), TSDMIJ(:), WDMIJ(:), D_ao(:,:), D_mo(:,:)
   real(kind=wp), allocatable :: D_ci_mo(:,:,:), D_rlx_mo(:,:,:), D_spin_mo(:,:,:), TDM_mo(:,:,:,:), WETDM_mo(:,:,:,:)
   real(kind=wp), allocatable :: rlx_dao(:,:), tri_d1(:), U_no(:,:), no_occ(:), no_ene(:), orb_ene(:), C_prim_no(:,:)
-  real(kind=wp), allocatable :: EDIP(:,:,:), VELDIP(:,:,:), ANGMOM(:,:,:), AMFI(:,:,:), st_weight(:)
-  real(kind=wp) :: P_sph(15, -4:4, 0:4), exps_sh(256), cffs_sh(256), srad_sh(256,256)
+  real(kind=wp), allocatable :: EDIP(:,:,:), VELDIP(:,:,:), ANGMOM(:,:,:), AMFI(:,:,:), st_weight(:), E_tot(:), p2_act_flat(:)
+  real(kind=wp) :: P_sph(28, -6:6, 0:6), exps_sh(256), cffs_sh(256), srad_sh(256,256)
   integer(kind=iwp) :: idx_sh(256)
   integer(kind=iwp), external :: IsFreeUnit
 
@@ -715,12 +961,12 @@ subroutine Export_RASSI_WFX(PROP, ENERGY, EigVec, OVLP, NSS, USOR, USOI, SOENE)
 
   cspf = .false.
   call Get_lScalar('CSPF', cspf)
-  do l=0,4
+  do l=0,6
     call build_real_spherical_wfx(l, cspf, P_sph(:,:,l))
   end do
 
   ! Build deduplicated Cartesian primitive list (1..nPrim_wfx) and T_prim_desym
-  max_cart_prim = 15 * nPrim_rad
+  max_cart_prim = 28 * nPrim_rad
   call mma_allocate(prim_cnt, max_cart_prim, Label='wfx_pcnt')
   call mma_allocate(prim_typ, max_cart_prim, Label='wfx_ptyp')
   call mma_allocate(prim_exp, max_cart_prim, Label='wfx_pexp')
@@ -734,8 +980,8 @@ subroutine Export_RASSI_WFX(PROP, ENERGY, EigVec, OVLP, NSS, USOR, USOI, SOENE)
     ltag = bf_ids(3,i)
     mtag = bf_ids(4,i)
     lang = abs(ltag)
-    if (lang > 4) then
-      write(u6,*) 'Export_RASSI_WFX: angular momentum > g not supported in WFX Types 1..35'
+    if (lang > 6) then
+      write(u6,*) 'Export_RASSI_WFX: angular momentum > i (l > 6) not supported in Keith WFX Types 1..84'
       call Abend()
     end if
     do j=1,nPrim_rad
@@ -836,11 +1082,12 @@ subroutine Export_RASSI_WFX(PROP, ENERGY, EigVec, OVLP, NSS, USOR, USOI, SOENE)
 
   call mma_allocate(C_desym, nbast, nbast, Label='wfx_Cds')
   call mma_allocate(C_prim, nPrim_wfx, nbast, Label='wfx_Cpr')
-  C_desym = matmul(sm, C_so)
-  C_prim = matmul(T_prim_desym(1:nPrim_wfx, 1:nbast), C_desym)
+  C_desym(:,:) = mm_wfx(sm, C_so)
+  C_prim(:,:) = mm_wfx(T_prim_desym(1:nPrim_wfx, 1:nbast), C_desym)
 
   ! Read AO overlap matrix from ONEINT
-  call mma_allocate(sao_tri, nbast1, Label='wfx_stri')
+  call mma_allocate(sao_tri, nbast1 + 8, Label='wfx_stri')
+  sao_tri(:) = Zero
   call mma_allocate(S_ao, nbast, nbast, Label='wfx_Sao')
   S_ao(:,:) = Zero
   iRc = -1
@@ -867,7 +1114,7 @@ subroutine Export_RASSI_WFX(PROP, ENERGY, EigVec, OVLP, NSS, USOR, USOI, SOENE)
   call mma_deallocate(sao_tri)
 
   call mma_allocate(SC_ref, nbast, nbast, Label='wfx_SC')
-  SC_ref = matmul(S_ao, C_so)
+  SC_ref(:,:) = mm_wfx(S_ao, C_so)
 
   ! Analytical primitive overlap & kinetic energy matrices
   call mma_allocate(S_prim, nPrim_wfx, nPrim_wfx, Label='wfx_Spr')
@@ -896,8 +1143,8 @@ subroutine Export_RASSI_WFX(PROP, ENERGY, EigVec, OVLP, NSS, USOR, USOI, SOENE)
 
   call mma_allocate(S_mo, nbast, nbast, Label='wfx_Smo')
   call mma_allocate(Tkin_mo, nbast, nbast, Label='wfx_Tmo')
-  S_mo = matmul(transpose(C_prim), matmul(S_prim, C_prim))
-  Tkin_mo = matmul(transpose(C_prim), matmul(Tkin_prim, C_prim))
+  S_mo(:,:) = mm_wfx(transpose(C_prim), mm_wfx(S_prim, C_prim))
+  Tkin_mo(:,:) = mm_wfx(transpose(C_prim), mm_wfx(Tkin_prim, C_prim))
   err_ovlp = Zero
   do p=1,nbast
     do q=1,nbast
@@ -1019,7 +1266,7 @@ subroutine Export_RASSI_WFX(PROP, ENERGY, EigVec, OVLP, NSS, USOR, USOI, SOENE)
       iSy12 = Mul(st_irrep(iState), st_irrep(jState))
       if (.not. isZero(1)) then
         call unpack_sym_tdm_wfx(TDMIJ, iSy12, nSym, nBas, nbast, D_ao)
-        D_mo = matmul(transpose(SC_ref), matmul(D_ao, SC_ref))
+        D_mo(:,:) = mm_wfx(transpose(SC_ref), mm_wfx(D_ao, SC_ref))
         if (iState == jState) then
           D_ci_mo(:,:,iState) = Half * (D_mo + transpose(D_mo))
         else if (st_mult(iState) == st_mult(jState)) then
@@ -1033,14 +1280,14 @@ subroutine Export_RASSI_WFX(PROP, ENERGY, EigVec, OVLP, NSS, USOR, USOI, SOENE)
 
       if ((iState == jState) .and. (.not. isZero(2)) .and. (st_mult(iState) > 1)) then
         call unpack_sym_tdm_wfx(TSDMIJ, iSy12, nSym, nBas, nbast, D_ao)
-        D_mo = matmul(transpose(SC_ref), matmul(D_ao, SC_ref))
+        D_mo(:,:) = mm_wfx(transpose(SC_ref), mm_wfx(D_ao, SC_ref))
         D_spin_mo(:,:,iState) = Half * (D_mo + transpose(D_mo))
         has_spin(iState) = .true.
       end if
 
       if ((iState /= jState) .and. (.not. isZero(3)) .and. (abs(st_mult(iState) - st_mult(jState)) == 2)) then
         call unpack_sym_tdm_wfx(WDMIJ, iSy12, nSym, nBas, nbast, D_ao)
-        D_mo = matmul(transpose(SC_ref), matmul(D_ao, SC_ref))
+        D_mo(:,:) = mm_wfx(transpose(SC_ref), mm_wfx(D_ao, SC_ref))
         S1_sp = Half * real(st_mult(iState) - 1, kind=wp)
         S2_sp = Half * real(st_mult(jState) - 1, kind=wp)
         ms_ref = Zero
@@ -1075,7 +1322,7 @@ subroutine Export_RASSI_WFX(PROP, ENERGY, EigVec, OVLP, NSS, USOR, USOI, SOENE)
           if ((rlx_meta(1,iRlx) == st_mult(iState)) .and. (rlx_meta(2,iRlx) == st_irrep(iState)) .and. &
               (rlx_meta(3,iRlx) == iRootJob)) then
             call unpack_sym_tdm_wfx(rlx_dao(:,iRlx), 1_iwp, nSym, nBas, nbast, D_ao)
-            D_mo = matmul(transpose(SC_ref), matmul(D_ao, SC_ref))
+            D_mo(:,:) = mm_wfx(transpose(SC_ref), mm_wfx(D_ao, SC_ref))
             D_rlx_mo(:,:,iState) = Half * (D_mo + transpose(D_mo))
             has_rlx(iState) = .true.
             exit
@@ -1160,7 +1407,7 @@ subroutine Export_RASSI_WFX(PROP, ENERGY, EigVec, OVLP, NSS, USOR, USOI, SOENE)
     f1 = tri_d1(k*(k+1)/2)
     if ((abs(f1) > 1.0e-12_wp) .or. (j == 0 .and. k == 1)) then
       j = j + 1
-      C_prim_no(:, j) = matmul(C_prim, U_no(:, k))
+      C_prim_no(:, j) = mm_wfx(C_prim, U_no(:, k))
     end if
   end do
 
@@ -1174,36 +1421,76 @@ subroutine Export_RASSI_WFX(PROP, ENERGY, EigVec, OVLP, NSS, USOR, USOI, SOENE)
   nBeta = (nElec - (mult1 - 1)) / 2
   net_chg = sum(charges(1:nNuc)) - real(nElec, kind=wp)
 
+  call mma_allocate(E_tot, NSTATE, Label='wfx_Etot')
+  E_tot(:) = ENERGY(:) + EMIN
+
   T1_kin = sum(D_ci_mo(:,:,1) * Tkin_mo(:,:))
   virial1 = Two
-  if (abs(T1_kin) > 1.0e-14_wp) virial1 = One - ENERGY(1) / T1_kin
+  if (abs(T1_kin) > 1.0e-14_wp) virial1 = One - E_tot(1) / T1_kin
 
-  ! Write standard RASSIWFX ($Project.rassi.wfx)
-  lu_wfx = IsFreeUnit(61)
-  call molcas_open(lu_wfx, 'RASSIWFX')
-  call write_wfx_stream(lu_wfx, nNuc, atnums, charges, coords, nPrim_wfx, prim_cnt(1:nPrim_wfx), prim_typ(1:nPrim_wfx), &
-                        prim_exp(1:nPrim_wfx), nbast, C_prim, no_cnt, C_prim_no, no_occ(1:no_cnt), no_ene(1:no_cnt), &
-                        nElec, nAlpha, nBeta, net_chg, mult1, ENERGY(1), virial1, efield, bfield, efg, &
-                        NSTATE, st_mult, st_irrep, st_weight, ENERGY, st_label, D_ci_mo, has_rlx, D_rlx_mo, &
-                        has_spin, D_spin_mo, has_tdm, TDM_mo, has_wetdm, WETDM_mo, has_dip, EDIP, has_vel, VELDIP, &
-                        has_ang, ANGMOM, has_amfi, AMFI)
-  close(lu_wfx)
+  ! Load correlated State 1 active 2-RDM from JOBIPH when available
+  call load_state1_active_2rdm_wfx(nSym, nBas(1:nSym), nbast, EigVec, D_ci_mo(:,:,1), &
+                                   has_act_2rdm, nAct_2rdm, act_idx_2rdm, p2_act_flat)
 
-  ! Also write directly to MOLCAS_WFX_FILE if specified
   ext_wfx_path = ' '
-  call get_environment_variable('MOLCAS_WFX_FILE', ext_wfx_path)
-  if (len_trim(ext_wfx_path) > 0) then
-    lu_ext = IsFreeUnit(62)
-    open(unit=lu_ext, file=trim(ext_wfx_path), status='replace', action='write')
-    call write_wfx_stream(lu_ext, nNuc, atnums, charges, coords, nPrim_wfx, prim_cnt(1:nPrim_wfx), prim_typ(1:nPrim_wfx), &
+  if (IFWFX) then
+    ! Write standard RASSIWFX ($Project.rassi.wfx)
+    lu_wfx = IsFreeUnit(61)
+    call molcas_open(lu_wfx, 'RASSIWFX')
+    call write_wfx_stream(lu_wfx, nNuc, atnums, charges, coords, nPrim_wfx, prim_cnt(1:nPrim_wfx), prim_typ(1:nPrim_wfx), &
                           prim_exp(1:nPrim_wfx), nbast, C_prim, no_cnt, C_prim_no, no_occ(1:no_cnt), no_ene(1:no_cnt), &
-                          nElec, nAlpha, nBeta, net_chg, mult1, ENERGY(1), virial1, efield, bfield, efg, &
-                          NSTATE, st_mult, st_irrep, st_weight, ENERGY, st_label, D_ci_mo, has_rlx, D_rlx_mo, &
-                          has_spin, D_spin_mo, has_tdm, TDM_mo, has_wetdm, WETDM_mo, has_dip, EDIP, has_vel, VELDIP, &
+                          nElec, nAlpha, nBeta, net_chg, mult1, E_tot(1), virial1, efield, bfield, efg, &
+                          NSTATE, st_mult, st_irrep, st_weight, E_tot, st_label, D_ci_mo, has_rlx, D_rlx_mo, &
+                          has_spin, D_spin_mo, has_act_2rdm, nAct_2rdm, act_idx_2rdm, p2_act_flat, &
+                          has_tdm, TDM_mo, has_wetdm, WETDM_mo, has_dip, EDIP, has_vel, VELDIP, &
                           has_ang, ANGMOM, has_amfi, AMFI)
-    close(lu_ext)
-    write(u6,'(1X,A,A)') 'PGA-WFX-2.0 file written to: ', trim(ext_wfx_path)
+    close(lu_wfx)
+
+    ! Also write directly to MOLCAS_WFX_FILE if specified
+    call get_environment_variable('MOLCAS_WFX_FILE', ext_wfx_path)
+    if (len_trim(ext_wfx_path) > 0) then
+      lu_ext = IsFreeUnit(62)
+      open(unit=lu_ext, file=trim(ext_wfx_path), status='replace', action='write')
+      call write_wfx_stream(lu_ext, nNuc, atnums, charges, coords, nPrim_wfx, prim_cnt(1:nPrim_wfx), prim_typ(1:nPrim_wfx), &
+                            prim_exp(1:nPrim_wfx), nbast, C_prim, no_cnt, C_prim_no, no_occ(1:no_cnt), no_ene(1:no_cnt), &
+                            nElec, nAlpha, nBeta, net_chg, mult1, E_tot(1), virial1, efield, bfield, efg, &
+                            NSTATE, st_mult, st_irrep, st_weight, E_tot, st_label, D_ci_mo, has_rlx, D_rlx_mo, &
+                            has_spin, D_spin_mo, has_act_2rdm, nAct_2rdm, act_idx_2rdm, p2_act_flat, &
+                            has_tdm, TDM_mo, has_wetdm, WETDM_mo, has_dip, EDIP, has_vel, VELDIP, &
+                            has_ang, ANGMOM, has_amfi, AMFI)
+      close(lu_ext)
+      write(u6,'(1X,A,A)') 'QTAIM-WFX-3.0 / PGA-WFX-2.0 file written to: ', trim(ext_wfx_path)
+    end if
   end if
+
+  if (IFQTAIM) then
+    call mma_allocate(prim_lxyz, 3_iwp, nPrim_wfx, Label='wfx_plx')
+    do k=1,nPrim_wfx
+      prim_lxyz(1, k) = WFX_LXYZ(1, prim_typ(k))
+      prim_lxyz(2, k) = WFX_LXYZ(2, prim_typ(k))
+      prim_lxyz(3, k) = WFX_LXYZ(3, prim_typ(k))
+    end do
+    if (has_rlx(1)) then
+      qtaim_st_lbl = trim(st_label(1))//' (ZVEC_RELAXED)'
+      call run_molcas_qtaim_in_memory( &
+        'RASSI', qtaim_st_lbl, E_tot(1), nNuc, atnums, charges, coords, &
+        nPrim_wfx, prim_cnt(1:nPrim_wfx), prim_typ(1:nPrim_wfx), prim_lxyz, prim_exp(1:nPrim_wfx), &
+        nbast, C_prim, D_rlx_mo(:,:,1), &
+        has_act_2rdm, nAct_2rdm, act_idx_2rdm, p2_act_flat, trim(ext_wfx_path))
+    else
+      qtaim_st_lbl = trim(st_label(1))//' (CI_UNRELAXED)'
+      call run_molcas_qtaim_in_memory( &
+        'RASSI', qtaim_st_lbl, E_tot(1), nNuc, atnums, charges, coords, &
+        nPrim_wfx, prim_cnt(1:nPrim_wfx), prim_typ(1:nPrim_wfx), prim_lxyz, prim_exp(1:nPrim_wfx), &
+        nbast, C_prim, D_ci_mo(:,:,1), &
+        has_act_2rdm, nAct_2rdm, act_idx_2rdm, p2_act_flat, trim(ext_wfx_path))
+    end if
+    call mma_deallocate(prim_lxyz)
+  end if
+
+  call mma_deallocate(E_tot)
+  call mma_deallocate(p2_act_flat)
+  call mma_deallocate(act_idx_2rdm)
 
   ! Cleanup
   call mma_deallocate(atnums)

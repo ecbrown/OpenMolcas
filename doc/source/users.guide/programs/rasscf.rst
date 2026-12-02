@@ -3630,15 +3630,28 @@ file (see :numref:`UG:sec:pga_wfx_tools`).
               </KEYWORD>
 
 :kword:`KRWFx`
-  Write the file :file:`$Project.krgas.wfx` (PGA-WFX-2.0 format, see above).
+  Write the file :file:`$Project.krgas.wfx` (QTAIM-WFX-3.0 / PGA-WFX-2.0 format, see above).
   Without this keyword the file is written only if the environment variable
   :variable:`MOLCAS_WFX_FILE` is set.
 
-  .. xmldoc:: <KEYWORD MODULE="RASSCF" NAME="KRWFX" APPEAR="Export PGA-WFX-2.0" LEVEL="ADVANCED" KIND="SINGLE">
+  .. xmldoc:: <KEYWORD MODULE="RASSCF" NAME="KRWFX" APPEAR="Export QTAIM-WFX-3.0" LEVEL="ADVANCED" KIND="SINGLE">
               %%Keyword: KRWFx <advanced>
               <HELP>
-              Write the PGA-WFX-2.0 file $Project.krgas.wfx of KR-SA-GASSCF.
+              Write the QTAIM-WFX-3.0 / PGA-WFX-2.0 file $Project.krgas.wfx of KR-SA-GASSCF.
               Without this keyword it is written only if MOLCAS_WFX_FILE is set.
+              </HELP>
+              </KEYWORD>
+
+:kword:`KRQTaim`
+  Run direct in-memory QTAIM critical-point certification and 3D punctured-Maxwell IQA
+  basin integration via ``qtaim_molcas_bridge`` without requiring a ``.wfx`` file on disk.
+  Also enabled by setting :variable:`MOLCAS_QTAIM` to ``1``, ``ON``, ``YES`` or ``TRUE``.
+
+  .. xmldoc:: <KEYWORD MODULE="RASSCF" NAME="KRQTAIM" APPEAR="In-memory QTAIM + 3D IQA" LEVEL="ADVANCED" KIND="SINGLE">
+              %%Keyword: KRQTaim <advanced>
+              <HELP>
+              Run in-memory QTAIM topology and 3D punctured-Maxwell IQA basin integration
+              for KR-SA-GASSCF without requiring disk .wfx export.
               </HELP>
               </KEYWORD>
 

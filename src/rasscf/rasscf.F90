@@ -222,9 +222,9 @@ if (IfVB /= 2) then
 
   ! Keywords of the KR-SA-GASSCF option (kr_sagasscf.F90) are refused instead of
   ! ignored: KRTH is reserved but not implemented, and KRKU, KRSO, KRBF, KRWF,
-  ! KRCV and WEIG are read only with KRGAsscf or KRRAsscf
+  ! KRQT, KRCV and WEIG are read only with KRGAsscf or KRRAsscf
   if (Key('KRTH') .or. ((.not. (Key('KRGA') .or. Key('KRRA'))) .and. &
-      (Key('KRKU') .or. Key('KRSO') .or. Key('KRBF') .or. Key('KRWF') .or. Key('KRCV') .or. Key('WEIG')))) then
+      (Key('KRKU') .or. Key('KRSO') .or. Key('KRBF') .or. Key('KRWF') .or. Key('KRQT') .or. Key('KRCV') .or. Key('WEIG')))) then
     if (Key('KRTH')) then
       call WarningMessage(2,'RASSCF: the keyword KRTH is not implemented.')
     else
@@ -233,6 +233,7 @@ if (IfVB /= 2) then
       if (Key('KRSO')) Line = trim(Line)//' KRSO'
       if (Key('KRBF')) Line = trim(Line)//' KRBField'
       if (Key('KRWF')) Line = trim(Line)//' KRWFx'
+      if (Key('KRQT')) Line = trim(Line)//' KRQTaim'
       if (Key('KRCV')) Line = trim(Line)//' KRCVs'
       if (Key('WEIG')) Line = trim(Line)//' WEIGhts'
       call WarningMessage(2,'RASSCF: keyword(s)'//trim(Line)//';can only be used in a KR-SA-GASSCF calculation;'// &

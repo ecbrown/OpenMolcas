@@ -1424,6 +1424,21 @@ Keywords
               </HELP>
               </KEYWORD>
 
+:kword:`QTAIM`
+  Run direct in-memory QTAIM critical-point certification and 3D punctured-Maxwell IQA
+  basin integration via ``qtaim_molcas_bridge`` without requiring a ``.wfx`` file on disk.
+  Also enabled by setting :variable:`MOLCAS_QTAIM` to ``1``, ``ON``, ``YES`` or ``TRUE``.
+  Implies :kword:`TRD1`.
+
+  .. xmldoc:: <KEYWORD MODULE="RASSI" NAME="QTAIM" APPEAR="In-memory QTAIM + 3D IQA" KIND="SINGLE" LEVEL="ADVANCED">
+              %%Keyword: QTAIM <advanced>
+              <HELP>
+              Run in-memory QTAIM topology and 3D punctured-Maxwell IQA basin integration
+              for RASSI without requiring disk .wfx export. Also enabled by MOLCAS_QTAIM=1.
+              Implies TRD1.
+              </HELP>
+              </KEYWORD>
+
 :kword:`DYSOn`
   Enables calculation of Dyson amplitudes (an approximation of photo-electron intensities) between states that differ by exactly one in their number of electrons. Dyson amplitudes are correctly obtained from a biorthonormally transformed orbital sets as described in :cite:`Tenorio:2022molecules`.
 
