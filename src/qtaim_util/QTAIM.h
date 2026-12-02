@@ -50,7 +50,7 @@ extern "C" {
 
 /* Semantic version (mirrors CONVENTIONS.md qtaim.conventions.v1) */
 #define QTAIM_VERSION_MAJOR 1
-#define QTAIM_VERSION_MINOR 3
+#define QTAIM_VERSION_MINOR 4
 #define QTAIM_VERSION_PATCH 0
 
 /* Automatic symmetry-preserving Gamma-centered k-point selector sentinel */
@@ -473,6 +473,72 @@ QTAIM_API int32_t qtaim_integrate_basins(
     double *summary_out);
 
 QTAIM_API int32_t qtaim_integrate_basins_flat(
+    qtaim_ctx *ctx,
+    const qtaim_wfn *wfn,
+    int32_t n_theta,
+    int32_t n_phi,
+    int32_t n_rad,
+    int32_t compute_iqa,
+    double *atoms_flat_out,
+    double *summary_out4);
+
+/* Result of Bounded-Ball 2D Chebyshev-Fourier Zero-ODE IAS + Gauss-Maxwell Flux Solver */
+typedef struct qtaim_zero_ode_ias_result {
+    double  bcp_xyz[3];        /* Krawczyk-certified (3,-1) bond critical point */
+    double  bcp_rho;           /* electron density rho(r_bcp) */
+    double  r0_bcp;            /* |r_bcp - R_cup| in bohr */
+    double  r_ball;            /* bounding sphere radius R_ball in bohr */
+    double  rms_zero_flux_cos; /* RMS |grad(rho) . n| / (|grad(rho)| |n|) on 2D IAS patch */
+    double  flux_ias;          /* (1 / 4*pi) int_{IAS cap B_R} E_tot . n_out dS */
+    double  flux_cap;          /* (1 / 4*pi) int_{S_R cap Omega_cup} E_tot . n_out dS */
+    double  Q_net;             /* net basin charge flux_ias + flux_cap (0 ODEs, 0 3D grid pts) */
+    double  N_elec;            /* basin electron population Z_cup - Q_net */
+    double  L_defect_2d;       /* -(1/4) oint_{partial(Omega_cup cap B_R)} grad(rho) . n_out dS */
+    double  ias_area;          /* 2D area of IAS patch inside B_R (bohr^2) */
+    int32_t n_iters;           /* Gauss-Newton / LM collocation iterations (0 if mirror_exact) */
+    int32_t mirror_exact;      /* 1 if closed-form mirror disk used, 0 otherwise */
+} qtaim_zero_ode_ias_result;
+
+/* Zero-ODE 2D Chebyshev-Fourier IAS Collocation + Bounded-Ball Gauss-Maxwell Surface Flux:
+ * Solves nabla(rho) . n_out == 0 algebraically on S_{cup|other} cap B_{R_ball}(R_cup) via
+ * analytical-Hessian Gauss-Newton collocation (or 0-iteration exact mirror disk on symmetric
+ * bonds), closes partial(Omega_cup cap B_{R_ball}) with the analytical spherical cap on S_{R_ball},
+ * and computes Q(Omega_cup) & N(Omega_cup) from 2D Boys-Hermite electric flux (0 ODEs, 0 3D pts). */
+QTAIM_API int32_t qtaim_ias_gauss_maxwell_zero_ode(
+    qtaim_ctx *ctx,
+    const qtaim_wfn *wfn,
+    int32_t atom_cup,
+    int32_t atom_other,
+    double r_ball_bohr,
+    int32_t n_cheb,
+    int32_t m_fourier,
+    qtaim_zero_ode_ias_result *res_out);
+
+QTAIM_API int32_t qtaim_ias_gauss_maxwell_zero_ode_flat(
+    qtaim_ctx *ctx,
+    const qtaim_wfn *wfn,
+    int32_t atom_cup,
+    int32_t atom_other,
+    double r_ball_bohr,
+    int32_t n_cheb,
+    int32_t m_fourier,
+    double *out_flat15);
+
+/* Zero-ODE 3D Monotone Lyapunov DAG Basin Classifier & Punctured-Maxwell IQA Integrator:
+ * Evaluates (rho, grad_rho, G, K) ONCE per multi-center Becke-Bragg-Slater vertex, sorts vertices
+ * in strictly decreasing order of rho(r_p), seeds certified (3,-3) attractors, and assigns basin
+ * ownership in one algebraic upwind DAG sweep respecting interatomic mirror zero-flux planes. */
+QTAIM_API int32_t qtaim_integrate_basins_zero_ode(
+    qtaim_ctx *ctx,
+    const qtaim_wfn *wfn,
+    int32_t n_theta,
+    int32_t n_phi,
+    int32_t n_rad,
+    int32_t compute_iqa,
+    qtaim_atom_result *atoms_out,
+    double *summary_out4);
+
+QTAIM_API int32_t qtaim_integrate_basins_zero_ode_flat(
     qtaim_ctx *ctx,
     const qtaim_wfn *wfn,
     int32_t n_theta,
