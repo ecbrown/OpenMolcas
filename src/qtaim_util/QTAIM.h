@@ -50,7 +50,7 @@ extern "C" {
 
 /* Semantic version (mirrors CONVENTIONS.md qtaim.conventions.v1) */
 #define QTAIM_VERSION_MAJOR 1
-#define QTAIM_VERSION_MINOR 4
+#define QTAIM_VERSION_MINOR 6
 #define QTAIM_VERSION_PATCH 0
 
 /* Automatic symmetry-preserving Gamma-centered k-point selector sentinel */
@@ -286,7 +286,8 @@ QTAIM_API qtaim_wfn *qtaim_wfn_create_raw_prims(
  * Given ONLY atomic charges Z[n_atoms] and Cartesian coordinates atom_xyz[3*n_atoms] in bohr
  * (with net_charge = 0 and multiplicity = 0 selecting neutral lowest spin automatically),
  * builds a tight-nucleus Spherical-Harmonic GTO basis, evaluates analytical McMurchie-Davidson
- * 1e/2e integrals, solves RHF/ROHF SCF (exact 1e for N_e = 1), and returns qtaim_wfn*. */
+ * 1e/2e integrals, solves RHF/ROHF SCF with direct J/K (no nao^4 storage; exact 1e for N_e = 1), and returns
+ * qtaim_wfn*, or NULL if the SCF did not converge. */
 QTAIM_API qtaim_wfn *qtaim_wfn_from_caveman(
     qtaim_ctx *ctx,
     int32_t n_atoms,
@@ -368,6 +369,171 @@ QTAIM_API int32_t qtaim_md_int2e_full(
     qtaim_ctx *ctx,
     const qtaim_wfn *wfn,
     double *eri_out);  /* [nao * nao * nao * nao] chemists' (mu nu | kappa lambda) */
+
+/* Shell-based integral handle. AOs sharing a centre, an angular momentum and an exponent list form a shell; the
+ * handle holds the Hermite expansion of every primitive pair (memory O(nao^2)) and is read-only after creation, so
+ * one handle may serve concurrent calls. Returns NULL for l > 8 or on allocation failure. */
+typedef struct qtaim_ints qtaim_ints;
+
+/* Screening threshold tau (hartree). A shell quartet is skipped when its Cauchy-Schwarz bound Q_ab Q_cd (J/K builds:
+ * times the largest density element it multiplies) is below tau, and primitive quartets are skipped whose bounds sum
+ * to less than tau per integral. For the dense integrals every element is therefore within about 2 tau of the
+ * unscreened one, up to rounding. tau = 0 skips nothing. */
+#define QTAIM_INTS_TAU_DEFAULT 1e-13
+
+typedef struct qtaim_ints_stats {
+    int64_t n_quartets;       /* unique shell quartets (J/K: summed over batches, same count) */
+    int64_t n_screened;       /* shell quartets skipped */
+    int64_t n_prim_screened;  /* primitive quartets skipped inside evaluated shell quartets */
+    double  screened_bound;   /* largest bound of any skipped shell quartet */
+    char    provider[40];     /* who computed the integrals: "internal" or "name version" */
+} qtaim_ints_stats;
+
+QTAIM_API qtaim_ints *qtaim_ints_create(const qtaim_wfn *wfn);
+QTAIM_API void        qtaim_ints_destroy(qtaim_ints *ints);
+QTAIM_API int32_t     qtaim_ints_nao(const qtaim_ints *ints);
+QTAIM_API int32_t     qtaim_ints_nshells(const qtaim_ints *ints);
+
+/* ao_out: nullable [nfunc] AO indices of the shell (not necessarily contiguous) */
+QTAIM_API int32_t qtaim_ints_shell(
+    const qtaim_ints *ints,
+    int32_t shell,
+    int32_t *l_out,
+    int32_t *nfunc_out,
+    int32_t *nprim_out,
+    int32_t *ao_out);
+
+/* Q_out[nshells * nshells]: |(ab|cd)| <= Q[a,b] Q[c,d] for all functions of the shells */
+QTAIM_API int32_t qtaim_ints_schwarz(const qtaim_ints *ints, double *Q_out);
+
+/* All integrals, eri_out[nao^4], threaded through ctx; results are bit-identical for any thread count */
+QTAIM_API int32_t qtaim_ints_eri_dense(
+    qtaim_ctx *ctx,
+    const qtaim_ints *ints,
+    double tau,
+    double *eri_out,
+    qtaim_ints_stats *stats_out /* nullable */);
+
+/* Direct builds without nao^4 storage: J[d][mn] = sum_kl (mn|kl) D[d][kl], K[d][mn] = sum_kl (mk|nl) D[d][kl] for
+ * n_dm densities, row-major [n_dm * nao * nao], D not necessarily symmetric. Screening uses the density elements a
+ * quartet multiplies; tau bounds each skipped quartet, so the error of an element of J or K is a sum of such terms.
+ * Bit-identical for any thread count. Memory: threads x (2 n_dm nao^2 + one quartet) beyond the handle. */
+QTAIM_API int32_t qtaim_ints_jk(
+    qtaim_ctx *ctx,
+    const qtaim_ints *ints,
+    int32_t n_dm,
+    const double *D,
+    double tau,
+    double *J_out,                  /* nullable */
+    double *K_out,                  /* nullable */
+    qtaim_ints_stats *stats_out);   /* nullable */
+
+/* Two- and three-centre Coulomb integrals over an auxiliary basis supplied by the caller (any qtaim_wfn, turned
+ * into a handle with qtaim_ints_create): V_out[naux * naux] = (P|Q), out[nao * nao * naux] = (mn|P). Unscreened. */
+QTAIM_API int32_t qtaim_ints_2c(const qtaim_ints *aux, double *V_out);
+QTAIM_API int32_t qtaim_ints_3c(qtaim_ctx *ctx, const qtaim_ints *orb, const qtaim_ints *aux, double *out);
+
+/* Density fitting in the Coulomb metric, (mn|kl) ~ sum_Q B[mn Q] B[kl Q]. The metric, scaled to unit diagonal, is
+ * factorised by pivoted Cholesky; auxiliary functions whose pivot does not exceed lindep (> 0) are dropped as
+ * linearly dependent and counted. The fitting error is measured exactly: residual r_mn = (mn|mn) - sum_Q B[mn Q]^2
+ * (>= 0 up to rounding) bounds every element, |(mn|kl) - fit| <= sqrt(r_mn r_kl) <= max_residual.
+ * Memory: nao^2 naux doubles. */
+#define QTAIM_DF_LINDEP_DEFAULT 1e-12
+
+typedef struct qtaim_df qtaim_df;
+
+typedef struct qtaim_df_report {
+    int32_t n_aux;                  /* auxiliary functions supplied */
+    int32_t n_fit;                  /* kept; n_aux - n_fit were dropped as linearly dependent */
+    double  smallest_pivot;         /* smallest kept pivot of the unit-diagonal metric */
+    double  largest_dropped_pivot;  /* 0 if none was dropped */
+    double  max_residual;           /* hartree */
+    double  min_residual;           /* negative values show the rounding level */
+} qtaim_df_report;
+
+QTAIM_API qtaim_df *qtaim_df_create(
+    qtaim_ctx *ctx,
+    const qtaim_ints *orb,
+    const qtaim_ints *aux,
+    double lindep,
+    qtaim_df_report *report_out /* nullable */);
+QTAIM_API void    qtaim_df_destroy(qtaim_df *df);
+QTAIM_API int32_t qtaim_df_residual(const qtaim_df *df, double *residual_out /* [nao * nao] */);
+/* as qtaim_ints_jk, with the fitted integrals */
+QTAIM_API int32_t qtaim_df_jk(
+    qtaim_ctx *ctx,
+    const qtaim_df *df,
+    int32_t n_dm,
+    const double *D,
+    double *J_out,   /* nullable */
+    double *K_out);  /* nullable */
+
+/* The Boys function as the engine evaluates it: F_out[m_max + 1] = F_0..F_m_max(T), T >= 0, for m_max up to four
+ * times the largest l in the handle, to better than 1e-14 relative (table with a bounded Taylor remainder below
+ * T = 36, erf and upward recursion above). */
+QTAIM_API int32_t qtaim_ints_boys(const qtaim_ints *ints, int32_t m_max, double T, double *F_out);
+
+/* S, T and V_ne (each [nao * nao], nullable) from the handle's provider */
+QTAIM_API int32_t qtaim_ints_int1e(const qtaim_ints *ints, double *S_out, double *T_out, double *Vnuc_out);
+
+/* Optional external providers of the shell integrals. The internal engine is the default and the reference; a
+ * provider is used only by a handle created with qtaim_ints_create_with_provider, and never as a fallback. The
+ * library links none: a provider is a table of functions, filled by the caller or by the init symbol of a shared
+ * library loaded explicitly with qtaim_ints_provider_load. Handles with a provider serve int1e, eri_shells,
+ * schwarz, eri_dense and jk (shell-level screening only); two-/three-centre integrals and density fitting are
+ * internal and refuse such handles.
+ *
+ * Contract. Function f of a shell is sum_k sum_c weights[(k * nfunc + f) * ncart + c] x^lx y^ly z^lz
+ * exp(-exponents[k] r^2), r from center, ncart = (l+1)(l+2)/2 monomials with lx descending, then ly descending; all
+ * normalisation is in the weights. Integral blocks are row-major in shell function order: pair_1e writes [na * nb]
+ * blocks (nullable), eri_shells writes (ab|cd) into [na * nb * nc * nd]. Both must be callable concurrently on one
+ * state and deterministic, and return QTAIM_OK or an error code. create returns NULL and sets *status on failure;
+ * the views are valid only during the call. */
+#define QTAIM_INTS_PROVIDER_ABI 1u
+
+typedef struct qtaim_ints_shell_view {
+    int32_t       l, nfunc, nprim;
+    double        center[3];
+    const double *exponents;   /* [nprim] */
+    const double *weights;     /* [nprim * nfunc * ncart] */
+} qtaim_ints_shell_view;
+
+typedef struct qtaim_ints_provider {
+    uint32_t    abi_version;   /* QTAIM_INTS_PROVIDER_ABI */
+    const char *name;
+    const char *version;
+    void *(*create)(int32_t n_shells, const qtaim_ints_shell_view *shells, int32_t n_atoms, const double *atomic_Z,
+                    const double *atom_xyz, int32_t *status);
+    void (*destroy)(void *state);
+    int32_t (*pair_1e)(const void *state, int32_t a, int32_t b, double *S, double *T, double *Vnuc);
+    int32_t (*eri_shells)(const void *state, int32_t a, int32_t b, int32_t c, int32_t d, double *out);
+} qtaim_ints_provider;
+
+typedef int32_t (*qtaim_ints_provider_init_fn)(qtaim_ints_provider *provider_out);
+typedef struct qtaim_ints_provider_dso qtaim_ints_provider_dso;
+
+/* init_symbol NULL: "qtaim_ints_provider_init". Unload only after every handle using the provider is destroyed. */
+QTAIM_API qtaim_ints_provider_dso *qtaim_ints_provider_load(
+    const char *dso_path,
+    const char *init_symbol,
+    qtaim_ints_provider *provider_out,
+    int32_t *status_out);
+QTAIM_API void qtaim_ints_provider_unload(qtaim_ints_provider_dso *dso);
+
+QTAIM_API qtaim_ints *qtaim_ints_create_with_provider(
+    const qtaim_wfn *wfn,
+    const qtaim_ints_provider *provider,
+    int32_t *status_out /* nullable */);
+QTAIM_API const char *qtaim_ints_provider_name(const qtaim_ints *ints);
+
+/* (ab|cd) of one shell quartet, row-major out[na * nb * nc * nd] in the AO order of qtaim_ints_shell */
+QTAIM_API int32_t qtaim_ints_eri_shells(
+    const qtaim_ints *ints,
+    int32_t a,
+    int32_t b,
+    int32_t c,
+    int32_t d,
+    double *out);
 
 /* -------------------------------------------------------------------------
  * 5. Analytic Density, Gradient, Hessian, Kinetic (G, K), & Lagrangian Jets
@@ -482,6 +648,88 @@ QTAIM_API int32_t qtaim_integrate_basins_flat(
     double *atoms_flat_out,
     double *summary_out4);
 
+/* Radial quadrature report of one basin. The estimates cover the radial rule only; the angular estimate is in
+ * qtaim_basin_report. */
+typedef struct qtaim_basin_error {
+    double  radial_error_N;       /* electrons: sum of |Kronrod - Gauss| over accepted panels */
+    double  radial_error_L;       /* hartree, for int (K - G) */
+    int64_t n_points;
+    int32_t n_unconverged_panels; /* panels accepted at the bisection limit */
+} qtaim_basin_error;
+
+/* Achieved errors of one basin integrated adaptively in angle and radius. The estimates are differences between
+ * successive rules; they do not bound the error of the surface position (lateral ascent tolerance 3e-7 bohr per
+ * step) nor segments shorter than the radial probe spacing (0.3 bohr to 8 bohr, then 30 percent of r). */
+typedef struct qtaim_basin_report {
+    double  radial_error_N;
+    double  radial_error_L;
+    double  radial_error_E;       /* hartree, for G + V_IQA; 0 without compute_iqa */
+    double  angular_error_N;      /* electrons */
+    double  angular_error_E;      /* hartree */
+    int64_t n_rays;
+    int64_t n_points;
+    int32_t n_unconverged_panels; /* includes rays with more than 16 segments */
+    int32_t converged;            /* 1: angular estimates met tol_N (and tol_E) within max_rays */
+} qtaim_basin_report;
+
+/* One basin: every segment of every ray from the nucleus that ascends to it, out to infinity, with a 4 x 4
+ * Gauss-Lobatto rule on (cos theta, phi) cells, refined until the angular estimates meet tol_N electrons and, with
+ * compute_iqa, tol_E hartree, or max_rays is reached (0: first mesh only). n_theta and n_phi size the first mesh
+ * (one cell per 12 points, at least 4 x 8 cells, 8 x 16 with compute_iqa). Atomic IQA energies cover all of space
+ * exactly once: the ascent follows grad ln(rho), which remains defined where rho underflows.
+ * qtaim_integrate_basins* use the same rule with tol_N = 5e-5, tol_E = 3e-3 and max_rays = 400000 per atom. */
+QTAIM_API int32_t qtaim_integrate_atom_adaptive(
+    qtaim_ctx *ctx,
+    const qtaim_wfn *wfn,
+    int32_t atom,
+    int32_t n_theta,
+    int32_t n_phi,
+    double tol_N,
+    double tol_E,
+    int64_t max_rays,
+    int32_t compute_iqa,
+    qtaim_atom_result *atom_out,
+    qtaim_basin_report *report_out /* may be NULL */);
+
+/* One direction (unit vector dir3) from the nucleus of an atom, integrated over all of its in-basin segments, per
+ * steradian: out11 = {N, dx, dy, dz, volume, G, K, V_IQA, radial error of N, of K - G, of G + V_IQA}. */
+QTAIM_API int32_t qtaim_ray_basin_integrals(
+    const qtaim_wfn *wfn,
+    int32_t atom,
+    const double *dir3,
+    double tol_N,
+    double tol_E,
+    int32_t compute_iqa,
+    double *out11);
+
+/* atom_out14 as one row of qtaim_integrate_basins_flat; report_out9: the members of qtaim_basin_report in order */
+QTAIM_API int32_t qtaim_integrate_atom_adaptive_flat(
+    qtaim_ctx *ctx,
+    const qtaim_wfn *wfn,
+    int32_t atom,
+    int32_t n_theta,
+    int32_t n_phi,
+    double tol_N,
+    double tol_E,
+    int64_t max_rays,
+    int32_t compute_iqa,
+    double *atom_out14,
+    double *report_out9);
+
+/* All atoms without symmetry reuse, adaptive in angle and radius to tol_N electrons and tol_L hartree per atom
+ * (the angular rule of qtaim_integrate_atom_adaptive, with tol_N and tol_E = 3e-3; n_rad of the other entry
+ * points is validated but unused). */
+QTAIM_API int32_t qtaim_integrate_basins_tol(
+    qtaim_ctx *ctx,
+    const qtaim_wfn *wfn,
+    int32_t n_theta,
+    int32_t n_phi,
+    double tol_N,
+    double tol_L,
+    int32_t compute_iqa,
+    qtaim_atom_result *atoms_out,
+    qtaim_basin_error *errors_out);
+
 /* Result of Bounded-Ball 2D Chebyshev-Fourier Zero-ODE IAS + Gauss-Maxwell Flux Solver */
 typedef struct qtaim_zero_ode_ias_result {
     double  bcp_xyz[3];        /* Krawczyk-certified (3,-1) bond critical point */
@@ -524,10 +772,8 @@ QTAIM_API int32_t qtaim_ias_gauss_maxwell_zero_ode_flat(
     int32_t m_fourier,
     double *out_flat15);
 
-/* Zero-ODE 3D Monotone Lyapunov DAG Basin Classifier & Punctured-Maxwell IQA Integrator:
- * Evaluates (rho, grad_rho, G, K) ONCE per multi-center Becke-Bragg-Slater vertex, sorts vertices
- * in strictly decreasing order of rho(r_p), seeds certified (3,-3) attractors, and assigns basin
- * ownership in one algebraic upwind DAG sweep respecting interatomic mirror zero-flux planes. */
+/* Compatibility basin entry point. Despite its historical name it is NOT trajectory-free: it returns the results
+ * of qtaim_integrate_basins. (Its earlier Becke-grid V_IQA is gone: the ray integrator now covers all of space.) */
 QTAIM_API int32_t qtaim_integrate_basins_zero_ode(
     qtaim_ctx *ctx,
     const qtaim_wfn *wfn,
@@ -687,7 +933,9 @@ typedef struct qtaim_sector_plugin {
     /* Project osp(2 M_F | 2 M_B) state into a qtaim_wfn* handle (1-RDM + tagged cumulant + <EDF>) */
     int32_t   (*build_wfn)(void *pctx, qtaim_ctx *ctx, qtaim_wfn **wfn_out);
 
-    /* Optional direct G_{4,4,0} body-frame osmotic scalar Gamma_chem(y) > 0 & 4-current/Faraday jet */
+    /* Optional provider-supplied body-frame scalar/current jet. Its field definition and status
+     * belong to the provider; this callback alone does not define an all-particle MC-QTAIM Gamma
+     * or connect the field to QTAIM critical-point/basin analysis. */
     int32_t   (*eval_osmotic_ga44)(
         void *pctx,
         qtaim_int n_pts,
@@ -747,7 +995,8 @@ QTAIM_API int32_t qtaim_covariant_dipole44(
     double *d_shifted3_out);
 
 /* Madelung-Takabayasi-Hestenes 4c polar spinor decomposition in G_{1,3,0}^+ (zero _Complex):
- * proves Gamma_e = J^0 = |psi_L|^2 + |psi_S|^2 > 0 even at the beta = pi/2 Klein horizon (sigma = 0). */
+ * returns the electron-sector density Gamma_e = J^0 = |psi_L|^2 + |psi_S|^2 >= 0. It may vanish
+ * at nodes and is not the mass-weighted all-particle MC-QTAIM field. */
 QTAIM_API int32_t qtaim_dirac_polar_mth(
     const double *spinor_even8,
     double *gamma_osm_out,
@@ -769,6 +1018,129 @@ QTAIM_API int32_t qtaim_wfn_xc_info(const qtaim_wfn *wfn, int32_t *xc_tier_out, 
 QTAIM_API qtaim_wfn *qtaim_wfn_from_sector_plugin(qtaim_ctx *ctx, const qtaim_sector_plugin *plugin, int32_t *status_out);
 QTAIM_API qtaim_plugin_dso *qtaim_plugin_load_dso(const char *dso_path, const char *init_symbol, qtaim_sector_plugin *plugin_out, int32_t *status_out);
 QTAIM_API void    qtaim_plugin_unload_dso(qtaim_plugin_dso *dso, qtaim_sector_plugin *plugin_inout);
+
+/* -------------------------------------------------------------------------
+ * 10. 15-Rung L_chem Summit Model for H2+ & HD+ (v1.5.0)
+ * ------------------------------------------------------------------------- */
+enum qtaim_lchem_rung_flags {
+    QTAIM_LCHEM_BO_ONLY     = 0u,
+    QTAIM_LCHEM_E_PAR       = (1u << 0),
+    QTAIM_LCHEM_E_PERP      = (1u << 1),
+    QTAIM_LCHEM_B_STATIC    = (1u << 2),
+    QTAIM_LCHEM_E_OMEGA     = (1u << 3),
+    QTAIM_LCHEM_MASS_DBOC   = (1u << 4),
+    QTAIM_LCHEM_NUCLEI_3B   = (1u << 5),
+    QTAIM_LCHEM_FINITE_SIZE = (1u << 6),
+    QTAIM_LCHEM_DIRAC       = (1u << 7),
+    QTAIM_LCHEM_DIRAC_B     = (1u << 8),
+    QTAIM_LCHEM_MOMENTS     = (1u << 9),
+    QTAIM_LCHEM_ROT_MAG     = (1u << 10),
+    QTAIM_LCHEM_DIRAC_NUC   = (1u << 11),
+    QTAIM_LCHEM_MIXED_OPT   = (1u << 12),
+    QTAIM_LCHEM_CAVITY      = (1u << 13),
+    QTAIM_LCHEM_QED_LAMB    = (1u << 14),
+    QTAIM_LCHEM_ALL_MAX     = 0x7FFFu
+};
+
+typedef struct qtaim_h2p_lchem_params {
+    int32_t  is_hd_plus;     /* 0 = H2+, 1 = HD+ */
+    uint32_t rung_flags;     /* bitmask of enum qtaim_lchem_rung_flags */
+    int32_t  J_rot;          /* rotational angular momentum J >= 0 */
+    double   R_bohr;         /* internuclear distance R > 0.15; QED flag requires R <= 7 bohr */
+    double   F_z_au;         /* static axial electric field */
+    double   F_x_au;         /* static transverse electric field */
+    double   B_z_au;         /* static axial magnetic induction */
+    double   omega_au;       /* optical driving frequency */
+    double   gamma_damp_au;  /* resonant Lorentzian damping */
+    double   lambda_cav_au;  /* Pauli-Fierz cavity coupling strength */
+    double   omega_cav_au;   /* quantized cavity mode frequency */
+    double   c_au;           /* speed of light (<= 0 uses QTAIM_C_AU) */
+} qtaim_h2p_lchem_params;
+
+typedef struct qtaim_h2p_lchem_result {
+    double E_BO;
+    double alpha_par;
+    double alpha_perp;
+    double E_DBOC;
+    double E_nonBO_shift;
+    double N_atom1;
+    double N_atom2;
+    double z_bcp;
+    double rho_bcp;
+    double lap_bcp;
+    double E_fns;
+    double E_Dirac_shift;
+    double E_recoil_rel;
+    double E_QED_tot; /* fixed-nucleus electronic O(alpha^3) Bethe-log radiative contact term only */
+    double E_cavity_PF;
+    double E_total_max;
+    double E_IQA_atom1;
+    double E_IQA_atom2;
+    double re_alpha_w;
+    double im_alpha_w;
+    double beta_zzz;
+    double alpha_prime_xy;
+    double delta_g_par_ppm;
+    double delta_g_perp_ppm;
+    double bF_1_MHz;
+    double bF_2_MHz;
+    double NQCC_D_kHz;
+    double g_rot;
+    double n_photon;
+    double g_super_norm;
+} qtaim_h2p_lchem_result;
+
+/* Sign convention of this model: a positive F_z (F_x) draws the electron toward +z (+x), toward atom 2.
+ * Populations: the zero-flux surface of the first-order density is followed from the bond critical point and
+ * both atoms are integrated independently; N_atom1 + N_atom2 - 1 is not forced.
+ * NaN marks what the model cannot supply:
+ *  - E_DBOC (MASS_DBOC or NUCLEI_3B): not computed; hence E_total_max;
+ *  - HD+ with NUCLEI_3B: the finite-mass g/u asymmetry, hence every quantity that depends on the density;
+ *  - F_x and F_z both nonzero: the surface is not one of revolution, so no populations;
+ *  - F_x nonzero: no bond-critical-point values;
+ *  - an F_z so strong (or R so large) that the first-order density has no bond critical point or no surface
+ *    reaching the density tail: no BCP, populations or atomic energies;
+ *  - E_IQA_atom1/2: whenever a requested term has no basin partition (transverse field, B^2 diamagnetic,
+ *    DBOC, mass-velocity, recoil, rotation, cavity). Otherwise they are the one-electron IQA energies plus
+ *    each nucleus' contact terms, and their sum is not forced onto E_total_max.
+ * The B-field g-shift anisotropy (DIRAC_B), the rotational g factor (ROT_MAG) and the recoil expression
+ * (DIRAC_NUC) contain coefficients with no cited derivation; qtaim_h2p_lchem_diag.empirical_flags marks them. */
+typedef struct qtaim_h2p_lchem_diag {
+    double   N_residual;        /* N_atom1 + N_atom2 - 1, as computed */
+    double   N_error_estimate;  /* embedded error estimate of the surface-direction quadrature */
+    double   E_el_atom1;        /* one-electron IQA energy of the density (NaN if F_x != 0) */
+    double   E_el_atom2;
+    double   E_el_residual;     /* E_el_atom1 + E_el_atom2 - (E_BO - alpha_par F_z^2 / 2); O(F_z^4) */
+    double   E_IQA_residual;    /* E_IQA_atom1 + E_IQA_atom2 - E_total_max */
+    double   surface_eta_end;   /* eta of the surface at large xi */
+    double   surface_xi_frozen; /* beyond this xi (negligible density) eta is held constant */
+    uint32_t unsupported_flags; /* requested rungs with outputs returned as NaN */
+    uint32_t empirical_flags;   /* requested rungs whose values contain uncited coefficients */
+} qtaim_h2p_lchem_diag;
+
+QTAIM_API int32_t qtaim_h2p_lchem_max_diag(
+    const qtaim_h2p_lchem_params *params,
+    qtaim_h2p_lchem_result *out_res,
+    qtaim_h2p_lchem_diag *diag_out /* may be NULL */);
+
+/* out_diag10: the members of qtaim_h2p_lchem_diag in order */
+QTAIM_API int32_t qtaim_h2p_lchem_max_diag_flat(
+    int32_t is_hd_plus,
+    uint32_t rung_flags,
+    int32_t J_rot,
+    const double *dials9,
+    double *out_diag10);
+
+QTAIM_API int32_t qtaim_h2p_lchem_max(
+    const qtaim_h2p_lchem_params *params,
+    qtaim_h2p_lchem_result *out_res);
+
+QTAIM_API int32_t qtaim_h2p_lchem_max_flat(
+    int32_t is_hd_plus,
+    uint32_t rung_flags,
+    int32_t J_rot,
+    const double *dials9,
+    double *out_buf30);
 
 #ifdef __cplusplus
 }

@@ -193,19 +193,21 @@ interface
     integer(c_int32_t) :: n_found
   end function c_qtaim_find_critical_points
 
-  function c_qtaim_integrate_basins_sym( &
-      ctx, wfn, n_theta, n_phi, n_rad, compute_iqa, sym_mode, unfold_full_orbit, &
-      atoms_out, n_unique_computed_out, delta_pair_out, summary_out) &
-      bind(C, name='qtaim_integrate_basins_sym') result(rc)
-    import :: c_double, c_int32_t, c_ptr, qtaim_atom_result_c
-    type(c_ptr), value                     :: ctx, wfn
-    integer(c_int32_t), value              :: n_theta, n_phi, n_rad, compute_iqa, sym_mode, unfold_full_orbit
+  function c_qtaim_host_integrate_basins( &
+       ctx, wfn, atomic_Z, atom_xyz, n_theta, n_phi, n_rad, compute_iqa, sym_mode, unfold_full_orbit, &
+       atoms_out, n_unique_computed_out, delta_pair_out, summary_out, report_out9, n_unconverged_atoms_out) &
+       bind(C, name='qtaim_host_integrate_basins') result(rc)
+    import :: c_ptr, c_int32_t, c_double, qtaim_atom_result_c
+    type(c_ptr), value :: ctx, wfn
+    real(c_double), intent(in) :: atomic_Z(*), atom_xyz(*)
+    integer(c_int32_t), value :: n_theta, n_phi, n_rad, compute_iqa, sym_mode, unfold_full_orbit
     type(qtaim_atom_result_c), intent(out) :: atoms_out(*)
-    integer(c_int32_t), intent(out)        :: n_unique_computed_out
-    type(c_ptr), value                     :: delta_pair_out
-    real(c_double), intent(out)            :: summary_out(4)
+    integer(c_int32_t), intent(out) :: n_unique_computed_out
+    type(c_ptr), value :: delta_pair_out
+    real(c_double), intent(out) :: summary_out(4), report_out9(9, *)
+    integer(c_int32_t), intent(out) :: n_unconverged_atoms_out
     integer(c_int32_t) :: rc
-  end function c_qtaim_integrate_basins_sym
+  end function c_qtaim_host_integrate_basins
 end interface
 
 contains
@@ -264,6 +266,8 @@ subroutine run_molcas_qtaim_in_memory( &
   real(c_double), allocatable     :: d1_act_c(:), p2_act_c(:)
   type(qtaim_cp_c), allocatable   :: cps_c(:)
   type(qtaim_atom_result_c), allocatable :: atoms_c(:), atoms_wfx_c(:)
+  real(c_double), allocatable            :: report_c(:,:), report_wfx_c(:,:)
+  integer(c_int32_t)                     :: n_unconv_c, n_unconv_wfx_c
   character(kind=c_char), allocatable    :: cpath(:)
 
   character(len=256) :: env_buf, wfx_chk
@@ -421,12 +425,13 @@ subroutine run_molcas_qtaim_in_memory( &
   n_cps_c = c_qtaim_find_critical_points(ctx_p, wfn_p, max_cps_c, cps_c, counts_nbrc_c, euler_c)
 
   ! 2. Zero-flux atomic basin & 3D punctured-Maxwell IQA integration
-  allocate(atoms_c(n_atoms))
+  ! same atoms and summary as qtaim_integrate_basins_sym, with each basin's convergence report kept
+  allocate(atoms_c(n_atoms), report_c(9, n_atoms))
   n_uniq_c = 0_c_int32_t
   summary_c(:) = 0.0_c_double
-  rc_c = c_qtaim_integrate_basins_sym( &
-    ctx_p, wfn_p, nt_c, np_c, nr_c, 1_c_int32_t, sym_c, 1_c_int32_t, &
-    atoms_c, n_uniq_c, c_null_ptr, summary_c)
+  rc_c = c_qtaim_host_integrate_basins( &
+    ctx_p, wfn_p, Z_c, xyz_c, nt_c, np_c, nr_c, 1_c_int32_t, sym_c, 1_c_int32_t, &
+    atoms_c, n_uniq_c, c_null_ptr, summary_c, report_c, n_unconv_c)
 
   write(u6,*)
   write(u6,'(1X,A)') repeat('=', 108)
@@ -486,6 +491,27 @@ subroutine run_molcas_qtaim_in_memory( &
       ' | sum(E_IQA) = ', real(summary_c(3), wp), &
       ' | sum(E_IQA)-E_ref = ', real(summary_c(3), wp) - ref_energy
 
+    write(u6,'(1X,A)') repeat('-', 108)
+    write(u6,'(1X,A)') ' Basin convergence (tol_N = 5.0E-05 e, tol_E = 3.0E-03 Ha, max. 400000 rays per atom):'
+    write(u6,'(1X,A)') ' Atom  Conv   AngErr N    AngErr E    RadErr N    RadErr L    RadErr E   BadPanels      Rays'
+    do i=1,n_atoms
+      write(u6,'(1X,I5,1X,L3,5ES12.2,I12,I10)') i, report_c(9, i) > 0.5_c_double, &
+        real(report_c(4, i), wp), real(report_c(5, i), wp), real(report_c(1, i), wp), &
+        real(report_c(2, i), wp), real(report_c(3, i), wp), &
+        int(nint(report_c(8, i)), iwp), int(nint(report_c(6, i)), iwp)
+    end do
+    if (sum(report_c(8, 1:n_atoms)) > 0.5_c_double) then
+      write(u6,'(1X,A,I0,A)') ' NOTE: ', int(nint(sum(report_c(8, 1:n_atoms))), iwp), &
+        ' radial panels (or rays with over 16 segments) were accepted unconverged'
+    end if
+    if (n_unconv_c > 0_c_int32_t) then
+      call WarningMessage(1, 'QTAIM: atomic basin integration did not converge')
+      write(u6,'(1X,A,I0,A)') ' QTAIM WARNING: ', int(n_unconv_c, iwp), &
+        ' atomic basins did NOT converge; their values and the sums are outside tolerance'
+    else
+      write(u6,'(1X,A)') ' All atomic basins met the angular tolerances'
+    end if
+
     ! Optional direct parity check against an exported QTAIM-WFX-3.0 file on disk
     wfx_chk = ''
     if (present(wfx_verify_path)) wfx_chk = wfx_verify_path
@@ -503,11 +529,16 @@ subroutine run_molcas_qtaim_in_memory( &
       ortho_wfx_c = 0.0_c_double
       wfn_wfx_p = c_qtaim_wfn_load_file(cpath, fmt_wfx_c, ortho_wfx_c, perm_wfx_c, st_wfx_c)
       if (c_associated(wfn_wfx_p) .and. (st_wfx_c == QTAIM_OK_C)) then
-        allocate(atoms_wfx_c(n_atoms))
+        allocate(atoms_wfx_c(n_atoms), report_wfx_c(9, n_atoms))
         summary_wfx_c(:) = 0.0_c_double
-        if (c_qtaim_integrate_basins_sym( &
-              ctx_p, wfn_wfx_p, nt_c, np_c, nr_c, 1_c_int32_t, sym_c, 1_c_int32_t, &
-              atoms_wfx_c, n_uniq_c, c_null_ptr, summary_wfx_c) == QTAIM_OK_C) then
+        rc_c = c_qtaim_host_integrate_basins( &
+          ctx_p, wfn_wfx_p, Z_c, xyz_c, nt_c, np_c, nr_c, 1_c_int32_t, sym_c, 1_c_int32_t, &
+          atoms_wfx_c, n_uniq_c, c_null_ptr, summary_wfx_c, report_wfx_c, n_unconv_wfx_c)
+        if (rc_c /= QTAIM_OK_C) then
+          write(u6,'(1X,A,I0)') ' QTAIM WARNING: basin integration of the WFX re-read failed, status ', int(rc_c, iwp)
+        else
+          if (n_unconv_wfx_c > 0_c_int32_t) write(u6,'(1X,A,I0,A)') ' QTAIM WARNING: ', &
+            int(n_unconv_wfx_c, iwp), ' atomic basins of the WFX re-read did NOT converge'
           max_dN_wfx = 0.0_wp
           max_dEIQA_wfx = 0.0_wp
           do i=1,n_atoms
@@ -518,17 +549,18 @@ subroutine run_molcas_qtaim_in_memory( &
             ' In-Memory vs WFX-3.0 Parity: max|dN| = ', max_dN_wfx, &
             ' | max|dE_IQA| = ', max_dEIQA_wfx, ' | file = ', trim(wfx_chk)
         end if
-        deallocate(atoms_wfx_c)
+        deallocate(atoms_wfx_c, report_wfx_c)
         call c_qtaim_wfn_destroy(wfn_wfx_p)
       end if
       deallocate(cpath)
     end if
   else
+    call WarningMessage(1, 'QTAIM: atomic basin integration failed')
     write(u6,'(1X,A,I0)') ' QTAIM basin integration returned error code ', int(rc_c, iwp)
   end if
   write(u6,'(1X,A)') repeat('=', 108)
 
-  deallocate(cps_c, atoms_c)
+  deallocate(cps_c, atoms_c, report_c)
   call c_qtaim_wfn_destroy(wfn_p)
   if (c_associated(ctx_p)) call c_qtaim_ctx_destroy(ctx_p)
   deallocate(Z_c, xyz_c, p_ctr0_c, p_typ_c, p_lxyz_c, p_exp_c, occ_c, mo_C_c, rdm1_c)
