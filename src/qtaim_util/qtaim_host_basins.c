@@ -19,6 +19,14 @@
  * protons, a core hole, a broken-symmetry or charge-localised state, a field) passes that test and gets copied atoms
  * with QTAIM_OK. sym_mode is accepted for the callers' sake and ignored: this is always the C1 integration.
  *
+ * NOT FIXED HERE, exposed until libqtaim 1.7.1: the same two-point test sets mirror planes in every wavefunction
+ * handle when it is built or loaded. The planes average partner attractors and stop ascent paths from crossing them,
+ * also in the per-atom calls used below, and the public interface cannot switch them off. A symmetric nuclear frame
+ * whose density differs across a plane away from the centroid gets basins cut along that plane: wrong populations,
+ * with converged = 1 and a correct sum. Seen on two H2 molecules 30 bohr apart with unequal bases left and right:
+ * about 0.01 electron per atom, |L| about 1e-3 instead of 1e-7. A |L(atom)| far above the other estimates on a
+ * symmetric frame is the visible sign.
+ *
  * Tighter energies: tol_E = 3e-4 hartree per atom, against 3e-3 in qtaim_integrate_basins*.
  *
  * Returns QTAIM_OK with every output written, also when basins are not converged (*n_unconverged_atoms_out counts
