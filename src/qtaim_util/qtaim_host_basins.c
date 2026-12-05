@@ -9,25 +9,19 @@
 * LICENSE or in <http://www.gnu.org/licenses/>.                        *
 ***********************************************************************/
 /*
- * qtaim_host_basins.c -- host adapter over the public libqtaim 1.7.0 API.
+ * qtaim_host_basins.c -- host adapter over the public libqtaim 1.7.1 API.
  *
- * Integrates every atom by itself with qtaim_integrate_atom_adaptive_flat and returns each atom's report.
+ * Integrates every atom by itself with qtaim_integrate_atom_adaptive_flat and returns each atom's report. Unlike
+ * qtaim_integrate_basins and its variants it converges the atomic energies to tol_E = 3e-4 hartree per atom (3e-3
+ * there), returns each basin's achieved error estimates and converged flag, and integrates a wavefunction whose data
+ * do not determine the pair density without IQA.
  *
- * No symmetry reuse. The library's symmetric call (qtaim_integrate_basins_sym, and qtaim_integrate_basins through it)
- * accepts a symmetry operation when the nuclear frame and the density at two points near the centroid are invariant,
- * and then copies atoms. A symmetric frame with an asymmetric density (an electron localised on one of two distant
- * protons, a core hole, a broken-symmetry or charge-localised state, a field) passes that test and gets copied atoms
- * with QTAIM_OK. sym_mode is accepted for the callers' sake and ignored: this is always the C1 integration.
- *
- * NOT FIXED HERE, exposed until libqtaim 1.7.1: the same two-point test sets mirror planes in every wavefunction
- * handle when it is built or loaded. The planes average partner attractors and stop ascent paths from crossing them,
- * also in the per-atom calls used below, and the public interface cannot switch them off. A symmetric nuclear frame
- * whose density differs across a plane away from the centroid gets basins cut along that plane: wrong populations,
- * with converged = 1 and a correct sum. Seen on two H2 molecules 30 bohr apart with unequal bases left and right:
- * about 0.01 electron per atom, |L| about 1e-3 instead of 1e-7. A |L(atom)| far above the other estimates on a
- * symmetric frame is the visible sign.
- *
- * Tighter energies: tol_E = 3e-4 hartree per atom, against 3e-3 in qtaim_integrate_basins*.
+ * Symmetry: libqtaim 1.7.1 uses none for molecules. QTAIM_SYM_MAXIMAL integrates every atom, as QTAIM_SYM_C1 does,
+ * and no basin call takes a mirror plane from the wavefunction. libqtaim 1.6.0 and 1.7.0 accepted a symmetry of the
+ * nuclear frame once the density agreed at two points near its centre. They copied atoms of asymmetric densities (an
+ * electron on one of two distant protons, a core hole, a broken-symmetry or charge-localised state, a field), the
+ * reason this adapter integrates atom by atom, and their false mirror planes cut basins in these per-atom calls too.
+ * sym_mode is accepted for the callers' sake and ignored.
  *
  * Returns QTAIM_OK with every output written, also when basins are not converged (*n_unconverged_atoms_out counts
  * them). When compute_iqa is asked of a wavefunction whose data do not determine the pair density

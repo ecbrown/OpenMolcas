@@ -51,7 +51,7 @@ extern "C" {
 /* Semantic version (mirrors CONVENTIONS.md qtaim.conventions.v1) */
 #define QTAIM_VERSION_MAJOR 1
 #define QTAIM_VERSION_MINOR 7
-#define QTAIM_VERSION_PATCH 0
+#define QTAIM_VERSION_PATCH 1
 
 /* Automatic symmetry-preserving Gamma-centered k-point selector sentinel */
 #define QTAIM_KGRID_AUTO 0
@@ -73,10 +73,13 @@ enum qtaim_exec_backend {
     QTAIM_EXEC_CUSTOM   = 3
 };
 
-/* Symmetry modes (CONVENTIONS.md Principle 1: Do not compute what you can project) */
+/* Symmetry modes (CONVENTIONS.md Principle 1: Do not compute what you can project). Symmetry shortcuts are off in
+ * 1.7.1 until they can be proven: QTAIM_SYM_MAXIMAL is accepted and integrates every atom of a molecule, as
+ * QTAIM_SYM_C1 does, and no mirror plane is taken from a wavefunction (see qtaim_integrate_basins_sym). Crystals keep
+ * the octant rule only where the cubic group passes the tests of qtaim_crystal_integrate_cell_flat. */
 enum qtaim_sym_mode {
     QTAIM_SYM_C1      = 0, /* Explicit "dumb way" C1 reference evaluation */
-    QTAIM_SYM_MAXIMAL = 1  /* Maximal point/space-group projection */
+    QTAIM_SYM_MAXIMAL = 1  /* Maximal point/space-group projection; for molecules the same as QTAIM_SYM_C1 in 1.7.1 */
 };
 
 /* Three-tier linear algebra active backend (CONVENTIONS.md Section 1.5) */
@@ -210,7 +213,9 @@ QTAIM_API int32_t qtaim_dsyev(
     double *evals_out,
     double *evecs_out);
 
-/* Zero-_Complex Hermitian eigensolver (H = A_re + i A_im, evals[n] ascending, U_re[n*n], U_im[n*n]) */
+/* Zero-_Complex Hermitian eigensolver (H = A_re + i A_im, evals[n] ascending, U_re[n*n], U_im[n*n]). Up to 1.7.0
+ * this and qtaim_quat_eig could lose an eigenvalue of a matrix with a repeated or nearly repeated eigenvalue and
+ * return QTAIM_OK (see README, Changes in 1.7.1). */
 QTAIM_API int32_t qtaim_hermitian_eig(
     int32_t n,
     const double *A_re,
@@ -700,7 +705,8 @@ typedef struct qtaim_density_source {
     qtaim_int       n_scratch;
     int32_t         n_centers;
     int32_t         n_extra_seeds;   /* optional further seeds */
-    int32_t         n_mirror_planes; /* optional symmetry planes (r - mirror_point) . n = 0, used only for seeding */
+    int32_t         n_mirror_planes; /* optional symmetry planes (r - mirror_point) . n = 0 of the caller, used only for
+                                      * seeding; qtaim_search_critical_points takes none from a wavefunction in 1.7.1 */
     int32_t         reserved;        /* set to 0 */
     const double   *center_xyz;      /* [3 * n_centers] */
     const double   *extra_seed_xyz;  /* [3 * n_extra_seeds] */
@@ -810,10 +816,20 @@ QTAIM_API int32_t qtaim_eval_maxwell_fields_batch(
  * written as for QTAIM_OK, when some basin is not converged (qtaim_basin_report.converged = 0): its angular tolerance
  * was not met, or some ascent ended on a density maximum of 1e-8 or more that belongs to no nucleus (a non-nuclear
  * attractor, or a maximum in the tail of a Gaussian basis; the electrons of its basin are then shared among the nuclei
- * on no topological ground), or the capture ball of some nucleus or ghost centre cannot be verified (as at a
+ * on no topological ground: since 1.7.1 a point whose ascent ends there goes to the atom whose attractor (its density
+ * maximum, which for hydrogen lies off the nucleus) is nearest to that point, on every call path, where 1.7.0 took the
+ * atom whose attractor is nearest to the maximum, which rounding decides when the maximum
+ * lies midway between two, as in Li2), or the capture ball of some nucleus or ghost centre cannot be verified (as at a
  * counterpoise ghost atom without a density maximum; qtaim_integrate_atom_adaptive then reports converged = 0 on every
  * atom, also where its population is not affected). qtaim_integrate_density_basins gives each such non-nuclear maximum that the critical-point search lists
- * its own basin. Before 1.7.0 these calls returned QTAIM_OK in all these cases. */
+ * its own basin. Before 1.7.0 these calls returned QTAIM_OK in all these cases.
+ *
+ * Symmetry shortcuts are off in 1.7.1 until they can be proven. QTAIM_SYM_MAXIMAL integrates every atom, as
+ * QTAIM_SYM_C1 does, with the same numbers; n_unique_computed_out is the number of atoms, and unfold_full_orbit has
+ * no effect because nothing is copied. No basin call of any kind confines its ascents to mirror planes, and no
+ * attractor is symmetrised. In 1.6.0 and 1.7.0 a mirror plane, inversion or twofold or threefold axis of the nuclei
+ * was accepted once the density agreed at two points near their centre; the basins of one atom could then be copied
+ * onto an inequivalent one, and false mirror planes changed the basins in every mode, with QTAIM_OK. */
 QTAIM_API int32_t qtaim_integrate_basins_sym(
     qtaim_ctx *ctx,
     const qtaim_wfn *wfn,
@@ -821,8 +837,8 @@ QTAIM_API int32_t qtaim_integrate_basins_sym(
     int32_t n_phi,
     int32_t n_rad,
     int32_t compute_iqa,
-    int32_t sym_mode,          /* QTAIM_SYM_MAXIMAL or QTAIM_SYM_C1 */
-    int32_t unfold_full_orbit, /* 1 = populate all atoms by projection, 0 = unique reps only */
+    int32_t sym_mode,          /* QTAIM_SYM_MAXIMAL or QTAIM_SYM_C1; the same in 1.7.1 */
+    int32_t unfold_full_orbit, /* no effect in 1.7.1: every atom is integrated and written */
     qtaim_atom_result *atoms_out,
     int32_t *n_unique_computed_out,
     double *delta_pair_out,
@@ -861,10 +877,13 @@ typedef struct qtaim_basin_error {
 /* Achieved errors of one basin integrated adaptively in angle and radius. The estimates are differences between
  * successive rules; they do not bound the error of the surface position (lateral ascent tolerance 3e-7 bohr per
  * step). The segments of a ray are sampled every 0.3 bohr to 8 bohr, then every 30 percent of r (finer near atoms
- * more than 6 bohr from the origin); between samples
- * they are found where two other basins meet and where |grad ln rho| on the ascent has a minimum along the ray. A
- * segment or gap that neither shows can be missed, and so can a change of surfaces narrower than the meridian scan
- * and the quadrature nodes. Further limits:
+ * more than 6 bohr from the origin); between samples they are found where two other basins meet and where
+ * |grad ln rho| on the ascent has a minimum along the ray. Since 1.7.1 the points on either side of every change of
+ * owner are ascended at 3e-7 bohr per step before a crossing is placed between them (1.7.0 kept the owners of its
+ * coarser samples there), unless the ray's list of 2048 points fills first, which takes on the order of a hundred
+ * changes of owner along one ray: its crossings then stay between owners of the coarser points, and the ray is
+ * counted in n_unconverged_panels with converged 0. A segment or gap that neither shows can be missed, and so can a
+ * change of surfaces narrower than the meridian scan and the quadrature nodes. Further limits:
  *  - converged does not cover radial panels accepted at the bisection limit; they are counted in
  *    n_unconverged_panels only. Changes of surfaces beyond 24 on one meridian are dropped without a flag.
  *  - L = K - G and the volume have no angular error estimate. On H2O the angular error of L(O) at tol_N 5e-5 was
@@ -947,9 +966,10 @@ QTAIM_API int32_t qtaim_integrate_atom_adaptive(
 /* As qtaim_integrate_atom_adaptive without IQA, for the basin of attractor target in a list of the maxima of the
  * density given by the caller (from a critical-point search): attractor_xyz[3 n_attractors]. The maxima need not
  * belong to nuclei. The list must hold them all: an ascent that reaches none is assigned to the nearest one; when
- * it ends on a maximum of density 1e-8 or more that lies over 0.5 bohr from every listed one, the report has
- * converged = 0. This includes maxima in the tail of a Gaussian basis, which the one-attractor-per-nucleus entry
- * points give to the nearest atom. Maxima of lower density are not reported. The attractors must be finite,
+ * it ends on a maximum of density 1e-8 or more that lies over 0.5 bohr from every listed one, the point goes to the
+ * listed attractor nearest to the point itself and the report has converged = 0. This includes maxima in the tail of
+ * a Gaussian basis, whose basin the one-attractor-per-nucleus entry points thus share among the atoms by distance.
+ * Maxima of lower density are not reported. The attractors must be finite,
  * within 1e6 bohr of the origin and 1e-4 bohr apart. An attractor within 0.3 bohr of a nucleus counts as that atom's (its
  * rays start on the nucleus and atom_out carries its charge); otherwise atom_out->nuclear_charge is 0.
  * atom_out->atom_index is target. */
@@ -984,7 +1004,11 @@ QTAIM_API int32_t qtaim_integrate_attractor_basin_flat(
  * Basins of all density maxima that the critical-point search lists, nuclear or not
  *
  * qtaim_integrate_basins and the other entry points above partition space among one attractor per nucleus: where the
- * density has a non-nuclear maximum, its electrons are shared among the nuclei there. This call searches for the
+ * density has a non-nuclear maximum of 1e-8 or more (over 0.5 bohr from every attractor), its electrons are shared
+ * among the atoms there, each point of its basin going to the atom whose attractor is nearest to that point (the
+ * whole-molecule calls of section 8 then return -6 with every output written; qtaim_integrate_atom_adaptive returns
+ * QTAIM_OK with converged = 0). The basin of a smaller maximum goes to the attractor nearest to that maximum, and no
+ * status shows it. This call searches for the
  * critical points first and integrates one basin per (3,-3) point. The search is sampled and carries no completeness
  * guarantee: a maximum that it misses gets no basin, and its electrons go to others. closure_residual is reported as
  * computed and does not show that; the basins are left unconverged when an ascent ends on such a maximum of density
@@ -1110,14 +1134,22 @@ typedef struct qtaim_zero_ode_ias_result {
     double  L_defect_2d;       /* -(1/4) oint_{partial(Omega_cup cap B_R)} grad(rho) . n_out dS */
     double  ias_area;          /* 2D area of IAS patch inside B_R (bohr^2) */
     int32_t n_iters;           /* Gauss-Newton / LM collocation iterations (0 if mirror_exact) */
-    int32_t mirror_exact;      /* 1 if closed-form mirror disk used, 0 otherwise */
+    int32_t mirror_exact;      /* 1 if closed-form mirror disk used, 0 otherwise; always 0 in 1.7.1 */
 } qtaim_zero_ode_ias_result;
 
 /* Zero-ODE 2D Chebyshev-Fourier IAS Collocation + Bounded-Ball Gauss-Maxwell Surface Flux:
  * Solves nabla(rho) . n_out == 0 algebraically on S_{cup|other} cap B_{R_ball}(R_cup) via
- * analytical-Hessian Gauss-Newton collocation (or 0-iteration exact mirror disk on symmetric
- * bonds), closes partial(Omega_cup cap B_{R_ball}) with the analytical spherical cap on S_{R_ball},
- * and computes Q(Omega_cup) & N(Omega_cup) from 2D Boys-Hermite electric flux (0 ODEs, 0 3D pts). */
+ * analytical-Hessian Gauss-Newton collocation, closes partial(Omega_cup cap B_{R_ball}) with the analytical
+ * spherical cap on S_{R_ball}, and computes Q(Omega_cup) & N(Omega_cup) from 2D Boys-Hermite electric flux
+ * (0 ODEs, 0 3D pts). Up to 1.7.0 a symmetric diatomic took the exact mirror disk in 0 iterations once the density
+ * agreed at two points; in 1.7.1 the disk is never taken, because that symmetry is not proven.
+ * A pair whose bond path does not join its two atoms (a density maximum between the nuclei, as the non-nuclear one
+ * midway in Li2, or a third atom on the segment) has no single surface between them. Since 1.7.1 it is refused with
+ * QTAIM_ERR_UNSUPPORTED and res_out zeroed: the bond path of the saddle found must end at both atoms; and when the
+ * density at the 25 points of the segment that the bond point is sought on has two minima or more, the pair is
+ * refused before any saddle is chosen (25 points can miss a narrow maximum; the bond path then decides). Where the
+ * search for a bond saddle runs and finds none, as for the para carbons of benzene, the status is QTAIM_ERR_CONVERGE
+ * (-6) instead (1.7.0 answered those from the ring point). 1.7.0 gave Li2 the mirror disk with QTAIM_OK. */
 QTAIM_API int32_t qtaim_ias_gauss_maxwell_zero_ode(
     qtaim_ctx *ctx,
     const qtaim_wfn *wfn,
@@ -1179,14 +1211,22 @@ QTAIM_API int32_t qtaim_select_kgrid_auto(
 /* Self-consistent Monkhorst-Pack Bloch crystal constructors (pass nk_mp = QTAIM_KGRID_AUTO = 0
  * for automatic symmetry-preserving Gamma-centered R_k + gap-adaptive metallic refinement!):
  *   - BCC Li (Im-3m, space group 229, a_bohr ~ 6.597): 14-face Wigner-Seitz cell with <EDF> 1s^2 core;
- *   - Rock-Salt LiH (Fm-3m, space group 225, a_bohr ~ 7.716): Li(4a) + H(4b) ionic crystal. */
+ *   - Rock-Salt LiH (Fm-3m, space group 225, a_bohr ~ 7.716): Li(4a) + H(4b) ionic crystal.
+ * a_bohr is used as given. Since 1.7.1 they return NULL for an a_bohr that is not a positive finite number, and where
+ * the lattice sums of the model would be cut short: when a lattice vector within 22 bohr lies outside the index box
+ * |i|, |j|, |k| <= 5 of the primitive vectors, or when more than 512 lie within 22 bohr (the most images the density
+ * keeps at a point). That is a_bohr <= 5.728312 for BCC Li and a_bohr <= 7.137742 for rock-salt LiH. 1.6.0 and 1.7.0
+ * built the default cell (6.597 or 7.716 bohr) in place of an a_bohr of at most 2 (BCC) or 3 (rock salt), cut these
+ * sums short above that up to 5.185449 (BCC) and 6.350852 bohr (rock salt), and could return wrong numbers there with
+ * QTAIM_OK. */
 QTAIM_API qtaim_crystal *qtaim_crystal_create_bcc_li(double a_bohr, int32_t nk_mp);
 QTAIM_API qtaim_crystal *qtaim_crystal_create_rocksalt_lih(double a_bohr, int32_t nk_mp);
 
-/* "Caveman" periodic crystal/slab/wire constructor:
- * Given ONLY n_atoms, atomic_Z, atom_xyz, and primitive lattice vectors lat_vec9[9],
- * automatically detects periodicity, runs Gamma-centered R_k + gap-adaptive metal refinement,
- * and constructs a self-consistent Bloch + core-<EDF> periodic crystal handle. */
+/* "Caveman" crystal constructor: given n_atoms, atomic_Z, atom_xyz and primitive lattice vectors lat_vec9[9], it
+ * returns one of the two models above, BCC Li for one atom and rock-salt LiH otherwise (the atoms and the shape of the
+ * cell are not used), on the automatic k grid, with a_bohr = cbrt(2 V) or cbrt(4 V) from the cell volume V, and NULL
+ * where that model refuses it. A lattice of zero volume (a slab or a wire) is refused; 1.6.0 and 1.7.0 built the
+ * default cell for it and for volumes up to 4 bohr^3 (one atom) or 6.75 bohr^3 (more atoms). */
 QTAIM_API qtaim_crystal *qtaim_crystal_from_caveman(
     int32_t n_atoms,
     const double *atomic_Z,
@@ -1222,16 +1262,23 @@ QTAIM_API int32_t qtaim_crystal_verify_ws_zero_flux(
     double *face_flux_out2);
 
 /* Classify torus critical points per primitive cell and verify chi(T^3) = n - b + r - c == 0:
- * writes counts_nbrc_out[4] = {n, b, r, c} and *euler_torus_out = n - b + r - c. */
+ * writes counts_nbrc_out[4] = {n, b, r, c} and *euler_torus_out = n - b + r - c. The sites and multiplicities are
+ * those of a cubic density. They are used only where the cubic group maps the lattice, every atom (modulo the lattice)
+ * and the set of k points with its weights and band occupations onto themselves, in a cell whose lattice sums are
+ * not cut short (the constructors refuse those); otherwise QTAIM_ERR_UNSUPPORTED, with nothing written, as for a
+ * rock-salt cell with an even number of grid points per axis, or a metal whose band occupations at a k point and at
+ * its images differ by more than 1e-9 (an odd automatic grid does not rule that out). */
 QTAIM_API int32_t qtaim_crystal_torus_topology(
     const qtaim_crystal *cr,
     int32_t *counts_nbrc_out4,
     int32_t *euler_torus_out);
 
-/* Integrate primitive-cell atomic basins in either QTAIM_SYM_MAXIMAL (48-fold octahedral wedge)
+/* Integrate primitive-cell atomic basins in either QTAIM_SYM_MAXIMAL (one octant times eight)
  * or explicit QTAIM_SYM_C1 ("dumb way" full 4*pi rays), reporting honest N(Omega), q, G, K, L:
  * out_atoms_flat[n_basis_atoms * 8] = {Z, N, q, volume, G, K, L, r_bcp_along_bond}
- * summary_out[3] = {N_sum - N_cell_exact, sum_L, max_abs_L}. */
+ * summary_out[3] = {N_sum - N_cell_exact, sum_L, max_abs_L}. QTAIM_SYM_MAXIMAL uses the octants only where the
+ * cubic group passes the tests of qtaim_crystal_torus_topology; otherwise it integrates as QTAIM_SYM_C1, and
+ * r_bcp_along_bond, which rests on that group, is NaN in both modes. */
 QTAIM_API int32_t qtaim_crystal_integrate_cell_flat(
     qtaim_ctx *ctx,
     const qtaim_crystal *cr,
