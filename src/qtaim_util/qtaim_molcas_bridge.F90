@@ -268,6 +268,7 @@ subroutine run_molcas_qtaim_in_memory( &
   type(qtaim_cp_c), allocatable   :: cps_c(:)
   type(qtaim_atom_result_c), allocatable :: atoms_c(:), atoms_wfx_c(:)
   real(c_double), allocatable            :: report_c(:,:), report_wfx_c(:,:)
+  real(kind=wp), allocatable             :: pop_n(:)
   integer(c_int32_t)                     :: n_unconv_c, n_unconv_wfx_c, rc_basin_c
   character(kind=c_char), allocatable    :: cpath(:)
 
@@ -434,7 +435,8 @@ subroutine run_molcas_qtaim_in_memory( &
   end if
 
   ! 2. Zero-flux atomic basin & 3D punctured-Maxwell IQA integration
-  ! same atoms and summary as qtaim_integrate_basins_sym, with each basin's convergence report kept
+  ! every atom is integrated by itself (no symmetry reuse; MOLCAS_QTAIM_SYM has no effect on the basins),
+  ! to tol_E = 3e-4 hartree, keeping each basin's convergence report
   allocate(atoms_c(n_atoms), report_c(9, n_atoms))
   n_uniq_c = 0_c_int32_t
   summary_c(:) = 0.0_c_double
@@ -507,8 +509,16 @@ subroutine run_molcas_qtaim_in_memory( &
       ' | sum(E_IQA) = ', real(summary_c(3), wp), &
       ' | sum(E_IQA)-E_ref = ', real(summary_c(3), wp) - ref_energy
 
+    ! atomic populations for the verification checkfile
+    call mma_allocate(pop_n, n_atoms, Label='qt_popn')
+    do i=1,n_atoms
+      pop_n(i) = real(atoms_c(i)%N, wp)
+    end do
+    call Add_Info('QTAIM_N', pop_n, int(n_atoms, kind(1_iwp)), 4)
+    call mma_deallocate(pop_n)
+
     write(u6,'(1X,A)') repeat('-', 108)
-    write(u6,'(1X,A)') ' Basin convergence (tol_N = 5.0E-05 e, tol_E = 3.0E-03 Ha, max. 400000 rays per atom):'
+    write(u6,'(1X,A)') ' Basin convergence (tol_N = 5.0E-05 e, tol_E = 3.0E-04 Ha, max. 400000 rays per atom):'
     write(u6,'(1X,A)') ' Atom  Conv   AngErr N    AngErr E    RadErr N    RadErr L    RadErr E   BadPanels      Rays'
     do i=1,n_atoms
       write(u6,'(1X,I5,1X,L3,5ES12.2,I12,I10)') i, report_c(9, i) > 0.5_c_double, &
