@@ -32,6 +32,7 @@ public :: qtaim_keith_type_from_lxyz
 public :: run_molcas_qtaim_in_memory
 
 integer(c_int32_t), parameter :: QTAIM_OK_C           = 0_c_int32_t
+integer(c_int32_t), parameter :: QTAIM_ERR_UNSUPPORTED_C = -8_c_int32_t
 integer(c_int32_t), parameter :: QTAIM_EXEC_SERIAL_C  = 0_c_int32_t
 integer(c_int32_t), parameter :: QTAIM_EXEC_OPENMP_C  = 1_c_int32_t
 integer(c_int32_t), parameter :: QTAIM_SYM_C1_C       = 0_c_int32_t
@@ -267,7 +268,7 @@ subroutine run_molcas_qtaim_in_memory( &
   type(qtaim_cp_c), allocatable   :: cps_c(:)
   type(qtaim_atom_result_c), allocatable :: atoms_c(:), atoms_wfx_c(:)
   real(c_double), allocatable            :: report_c(:,:), report_wfx_c(:,:)
-  integer(c_int32_t)                     :: n_unconv_c, n_unconv_wfx_c
+  integer(c_int32_t)                     :: n_unconv_c, n_unconv_wfx_c, rc_basin_c
   character(kind=c_char), allocatable    :: cpath(:)
 
   character(len=256) :: env_buf, wfx_chk
@@ -424,6 +425,14 @@ subroutine run_molcas_qtaim_in_memory( &
   euler_c = 0_c_int32_t
   n_cps_c = c_qtaim_find_critical_points(ctx_p, wfn_p, max_cps_c, cps_c, counts_nbrc_c, euler_c)
 
+  if (n_cps_c < 0_c_int32_t) then
+    call WarningMessage(1, 'QTAIM: critical-point search failed')
+    write(u6,'(1X,A,I0)') ' QTAIM WARNING: critical-point search failed, status ', int(n_cps_c, iwp)
+  else if (euler_c /= 1_c_int32_t) then
+    call WarningMessage(1, 'QTAIM: critical-point search is incomplete')
+    write(u6,'(1X,A)') ' QTAIM WARNING: Poincare-Hopf sum is not 1: critical points are missing'
+  end if
+
   ! 2. Zero-flux atomic basin & 3D punctured-Maxwell IQA integration
   ! same atoms and summary as qtaim_integrate_basins_sym, with each basin's convergence report kept
   allocate(atoms_c(n_atoms), report_c(9, n_atoms))
@@ -469,7 +478,14 @@ subroutine run_molcas_qtaim_in_memory( &
     end do
   end if
 
-  if (rc_c == QTAIM_OK_C) then
+  rc_basin_c = rc_c
+  if (rc_c == QTAIM_ERR_UNSUPPORTED_C) then
+    call WarningMessage(1, 'QTAIM: IQA energies are not available')
+    write(u6,'(1X,A)') ' QTAIM WARNING: IQA not available (status -8): the data do not determine the pair density'
+    write(u6,'(1X,A)') ' (e.g. fractional occupations without an active 2-RDM). V_IQA and E_IQA are NaN.'
+  end if
+
+  if ((rc_c == QTAIM_OK_C) .or. (rc_c == QTAIM_ERR_UNSUPPORTED_C)) then
     write(u6,'(1X,A)') repeat('-', 108)
     write(u6,'(1X,A)') &
       ' Atom     Z        N(Omega)        Q(Omega)        G(Omega)       L(Omega)      V_IQA(Omega)    E_IQA(Omega)     |mu_perp|'
@@ -534,7 +550,7 @@ subroutine run_molcas_qtaim_in_memory( &
         rc_c = c_qtaim_host_integrate_basins( &
           ctx_p, wfn_wfx_p, Z_c, xyz_c, nt_c, np_c, nr_c, 1_c_int32_t, sym_c, 1_c_int32_t, &
           atoms_wfx_c, n_uniq_c, c_null_ptr, summary_wfx_c, report_wfx_c, n_unconv_wfx_c)
-        if (rc_c /= QTAIM_OK_C) then
+        if ((rc_c /= QTAIM_OK_C) .and. (rc_c /= QTAIM_ERR_UNSUPPORTED_C)) then
           write(u6,'(1X,A,I0)') ' QTAIM WARNING: basin integration of the WFX re-read failed, status ', int(rc_c, iwp)
         else
           if (n_unconv_wfx_c > 0_c_int32_t) write(u6,'(1X,A,I0,A)') ' QTAIM WARNING: ', &
@@ -545,12 +561,24 @@ subroutine run_molcas_qtaim_in_memory( &
             max_dN_wfx = max(max_dN_wfx, abs(real(atoms_c(i)%N - atoms_wfx_c(i)%N, wp)))
             max_dEIQA_wfx = max(max_dEIQA_wfx, abs(real(atoms_c(i)%E_IQA - atoms_wfx_c(i)%E_IQA, wp)))
           end do
-          write(u6,'(1X,A,ES12.4,A,ES12.4,A,A)') &
-            ' In-Memory vs WFX-3.0 Parity: max|dN| = ', max_dN_wfx, &
-            ' | max|dE_IQA| = ', max_dEIQA_wfx, ' | file = ', trim(wfx_chk)
+          if ((rc_c == QTAIM_OK_C) .and. (rc_basin_c == QTAIM_OK_C)) then
+            write(u6,'(1X,A,ES12.4,A,ES12.4,A,A)') &
+              ' In-Memory vs WFX-3.0 Parity: max|dN| = ', max_dN_wfx, &
+              ' | max|dE_IQA| = ', max_dEIQA_wfx, ' | file = ', trim(wfx_chk)
+          else
+            write(u6,'(1X,A,ES12.4,A,I0,A,I0,A,A)') &
+              ' In-Memory vs WFX-3.0 Parity: max|dN| = ', max_dN_wfx, &
+              ' | dE_IQA not available, status in memory ', int(rc_basin_c, iwp), &
+              ', file ', int(rc_c, iwp), ' | file = ', trim(wfx_chk)
+          end if
         end if
         deallocate(atoms_wfx_c, report_wfx_c)
         call c_qtaim_wfn_destroy(wfn_wfx_p)
+      else
+        call WarningMessage(1, 'QTAIM: the WFX file could not be re-read')
+        write(u6,'(1X,A,I0,A,A)') ' QTAIM WARNING: WFX re-read failed, status ', int(st_wfx_c, iwp), &
+          ' | file = ', trim(wfx_chk)
+        if (c_associated(wfn_wfx_p)) call c_qtaim_wfn_destroy(wfn_wfx_p)
       end if
       deallocate(cpath)
     end if

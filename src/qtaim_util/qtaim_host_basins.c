@@ -9,12 +9,18 @@
 * LICENSE or in <http://www.gnu.org/licenses/>.                        *
 ***********************************************************************/
 /*
- * qtaim_host_basins.c -- host adapter over the public libqtaim 1.6.0 API.
+ * qtaim_host_basins.c -- host adapter over the public libqtaim 1.7.0 API.
  *
- * qtaim_integrate_basins and qtaim_integrate_basins_sym return QTAIM_OK whether or not the adaptive rule met its
- * tolerances, and drop the report. This entry point gives the same atoms and summary (same tolerances, same symmetry
+ * qtaim_integrate_basins and qtaim_integrate_basins_sym say only by QTAIM_ERR_CONVERGE that some basin is not
+ * converged, and drop the report. This entry point gives the same atoms and summary (same tolerances, same symmetry
  * projection) from qtaim_integrate_atom_adaptive_flat, and returns each atom's report so the host can print it.
  * The symmetry test repeats the library's (nuclear framework and density at two probe points about the centroid).
+ *
+ * Returns QTAIM_OK with every output written, also when basins are not converged (*n_unconverged_atoms_out counts
+ * them; the library's symmetric call returns QTAIM_ERR_CONVERGE then). When compute_iqa is asked of a wavefunction
+ * whose data do not determine the pair density (QTAIM_XC_UNAVAILABLE), the basins are integrated without IQA,
+ * V_IQA, E_IQA, their sum and their error estimates are NaN, and QTAIM_ERR_UNSUPPORTED is returned with every
+ * output written. On any other non-zero status the outputs are not results.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -99,6 +105,16 @@ int32_t qtaim_host_integrate_basins(
         return QTAIM_ERR_ARG;
     }
     *n_unconverged_atoms_out = 0;
+    int32_t no_pair_density = 0;
+    if (compute_iqa) {
+        int32_t tier = 0;
+        int32_t rc_xc = qtaim_wfn_xc_info(wfn, &tier, NULL, NULL);
+        if (rc_xc != QTAIM_OK) return rc_xc;
+        if (tier == QTAIM_XC_UNAVAILABLE) {
+            no_pair_density = 1;
+            compute_iqa = 0;
+        }
+    }
     int32_t nat = qtaim_wfn_natoms(wfn);
     if (nat <= 0) return QTAIM_ERR_ARG;
     int32_t *rep_of = (int32_t *)malloc((size_t)nat * sizeof(int32_t));
@@ -150,6 +166,10 @@ int32_t qtaim_host_integrate_basins(
         r->nuclear_charge = row[0] + row[1];
         if (atomic_Z) r->nuclear_charge = atomic_Z[a];
         if (atom_xyz) memcpy(r->center, &atom_xyz[3 * a], 3u * sizeof(double));
+        if (no_pair_density) { /* not computed: never E_IQA = G */
+            r->V_IQA = r->E_IQA = NAN;
+            report_out9[9 * a + 2] = report_out9[9 * a + 4] = NAN;
+        }
         ++n_computed;
     }
 
@@ -186,10 +206,11 @@ int32_t qtaim_host_integrate_basins(
         if (summary_out4) {
             summary_out4[0] = sum_N - qtaim_wfn_nelec(wfn);
             summary_out4[1] = sum_L;
-            summary_out4[2] = sum_E;
+            summary_out4[2] = no_pair_density ? NAN : sum_E;
             summary_out4[3] = max_L;
         }
     }
     free(rep_of); free(perm); free(op_of);
+    if (rc == QTAIM_OK && no_pair_density) rc = QTAIM_ERR_UNSUPPORTED;
     return rc;
 }
