@@ -39,3 +39,5 @@
  (file)  ROT_VEC0  "$WorkDir/"Do_Rotate0.txt       ro
  (file)  VECDET    "$WorkDir/$Project$SubProject."VecDet     rw*st
  (file)  LUPT2GRD  "$WorkDir/"PT2GRD                      rw*p
+ (file)  KRGASWFX  "$WorkDir/$Project$SubProject."krgas.wfx  rws
+ (file)  KRGASH5   "$WorkDir/$Project$SubProject."krgas.h5   rws

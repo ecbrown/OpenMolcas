@@ -101,6 +101,26 @@ Output files
 :file:`MLDNFQ`
   Molden input file for harmonic frequency analysis.
 
+:file:`RUNFILE`
+  In this working tree, a state-averaged RASSCF, CASPT2 or MC-PDFT gradient
+  calculation (but not a calculation of non-adiabatic couplings) also stores
+  the relaxed one-electron density matrix of the relaxed root, both as a
+  square AO matrix and in the MO basis, together with the corresponding
+  dipole moment and the multiplicity, irrep and root number of the state
+  (labels ``MCLR_NRLX``, ``MCLR_RLX_META``, ``MCLR_RLX_DAO``,
+  ``MCLR_RLX_DMO`` and ``MCLR_RLX_DIP``). An entry for the same
+  multiplicity, irrep and root replaces the previous one; otherwise it is
+  appended, so that several :program:`MCLR` runs collect the densities of
+  several states. :program:`RASSI` adds them to :file:`$Project.rassi.h5` and
+  to the PGA-WFX-2.0 file (:kword:`WFXExport`).
+
+:file:`$Project.mclr.h5`
+  HDF5 file (if |molcas| was built with HDF5 support) with the molecular
+  information and all the relaxed density matrices collected so far on the
+  :file:`RUNFILE`, as the datasets ``MCLR_RLX_META``, ``MCLR_RLX_DAO``,
+  ``MCLR_RLX_DMO`` and ``MCLR_RLX_DIP``. It is rewritten in the same cases as
+  above and copied to the output directory at the end of the module.
+
 .. _UG\:sec\:mclr_scratch_files:
 
 Scratch files

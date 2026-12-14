@@ -74,6 +74,7 @@ use rctfld_module, only: lRF
 use wadr, only: CMO, D1A, D1I, DIAF, DMAT, DSPN, FA, FI, FockOcc, OccN, PA, PMAT, TUVX
 use Rank0_Sync, only: Rank0_Bcast
 use input_ras, only: Key, LuInput
+use kr_sagasscf_mod, only: Run_KR_SAGASSCF
 use raswfn, only: cre_raswfn, Wfn_FileID
 use timers, only: TimeCIOpt, TimeInput, TimeOrb, TimeOutput, TimeRelax, TimeTotal, TimeTrans, TimeWfn
 use Active_Space_Check, only: Act_Check_Final, Act_Check_Free, Act_Check_Start, ActStop
@@ -203,6 +204,30 @@ if (IfVB /= 2) then
     return
   end if
 
+  ! Keywords of the KR-SA-GASSCF option (kr_sagasscf.F90) are refused instead of
+  ! ignored: KRTH is reserved but not implemented, and KRKU, KRSO, KRBF, KRWF,
+  ! KRAI, KRCV and WEIG are read only with KRGAsscf or KRRAsscf
+  if (Key('KRTH') .or. ((.not. (Key('KRGA') .or. Key('KRRA'))) .and. &
+      (Key('KRKU') .or. Key('KRSO') .or. Key('KRBF') .or. Key('KRWF') .or. Key('KRAI') .or. Key('KRCV') .or. Key('WEIG')))) then
+    if (Key('KRTH')) then
+      call WarningMessage(2,'RASSCF: the keyword KRTH is not implemented.')
+    else
+      Line = ''
+      if (Key('KRKU')) Line = trim(Line)//' KRKUnrestricted'
+      if (Key('KRSO')) Line = trim(Line)//' KRSO'
+      if (Key('KRBF')) Line = trim(Line)//' KRBField'
+      if (Key('KRWF')) Line = trim(Line)//' KRWFx'
+      if (Key('KRAI')) Line = trim(Line)//' KRAIm'
+      if (Key('KRCV')) Line = trim(Line)//' KRCVs'
+      if (Key('WEIG')) Line = trim(Line)//' WEIGhts'
+      call WarningMessage(2,'RASSCF: keyword(s)'//trim(Line)//';can only be used in a KR-SA-GASSCF calculation;'// &
+                          '(with KRGAsscf or KRRAsscf).')
+    end if
+    IRETURN = _RC_INPUT_ERROR_
+    call Finalize()
+    return
+  end if
+
   ! Local print level in this routine:
   IPRLEV = IPRLOC(1)
 end if
@@ -213,6 +238,15 @@ call OpnFls_RASSCF(DSCF,DoCholesky)
 ! Some preliminary input data:
 call Rd1Int()
 if (.not. DSCF) call Rd2Int_RASSCF()
+
+! Variational 2-Component Quaternion KR/KU-SA-GASSCF + Z-Vector + Spinor PGA-WFX-2.0
+if (Key('KRGA') .or. Key('KRRA')) then
+  call StatusLine('RASSCF: ','2c Quaternion KR/KU-SA-GASSCF')
+  call Run_KR_SAGASSCF(LuInput, DSCF, DoCholesky, IRETURN)
+  call ClsFls_RASSCF()
+  call Finalize()
+  return
+end if
 
 ! Printed program header:
 
