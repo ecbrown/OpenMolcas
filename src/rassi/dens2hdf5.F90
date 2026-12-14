@@ -54,6 +54,8 @@ contains
 !***********************************************************************
 subroutine UpdateIdx(IndexE,nSS,USOR,USOI,MapSt)
 
+  use Cntrl, only: IFAIM, IFWFX, LOOPDIVIDE, LOOPMAX, REDUCELOOP
+
   integer(kind=iwp), intent(in) :: IndexE(nState), nSS
   real(kind=wp), intent(in), optional :: USOR(nSS,nSS), USOI(nSS,nSS)
   integer(kind=iwp), intent(in), optional :: MapSt(nSS)
@@ -63,6 +65,14 @@ subroutine UpdateIdx(IndexE,nSS,USOR,USOI,MapSt)
   if (.not. allocated(IdxState)) then
     call mma_Allocate(IdxState,nState,nState,Label='IdxState')
     IdxState(:,:) = 0
+  end if
+  if (IFWFX .or. IFAIM) then
+    do i=1,nState
+      do j=1,i
+        IdxState(i,j) = 1
+      end do
+    end do
+    return
   end if
   jEnd = nState
   if (nSS > 0) jEnd = nSS

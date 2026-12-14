@@ -138,6 +138,7 @@ if (";Debug;Garble;RelWithDebInfo;" MATCHES ";${CMAKE_BUILD_TYPE};" OR
 endif ()
 
 # External projects
+option (AIM_WFX  "Enable AIM-WFX-3.0 / PGA-WFX-2.0 wavefunction export"                                   ON)
 option (DMRG     "Activate QCMaquis DMRG driver and library."                                                 OFF)
 option (EFPLIB   "Enable EFPLib library for effective fragment potentials (requires External/efp submodule)." OFF)
 option (GA_BUILD "Build Global Arrays."                                                                       OFF)
@@ -168,6 +169,9 @@ endif ()
 set (CMAKE_CXX_LINKER_PREFERENCE_PROPAGATES "FALSE")
 
 add_compile_definitions (_MOLCAS_)
+if (AIM_WFX)
+  add_definitions (-D_AIM_WFX_)
+endif ()
 
 #set cmake module search paths
 set (CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH})

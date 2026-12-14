@@ -24,10 +24,10 @@ except ImportError:
   text_type = str
 
 from os import environ, access, W_OK, X_OK, listdir, remove, rmdir, getpid, getcwd, makedirs, symlink, devnull
-from os.path import isfile, isdir, isabs, join, basename, splitext, getmtime, abspath, exists, relpath, realpath
+from os.path import isfile, isdir, isabs, join, basename, dirname, splitext, getmtime, abspath, exists, relpath, realpath
 from datetime import datetime
 from shutil import copy2, move, copytree, Error
-from subprocess import check_output, STDOUT, CalledProcessError
+from subprocess import check_call, check_output, STDOUT, CalledProcessError
 from re import compile as re_compile, search, sub, MULTILINE, IGNORECASE
 from io import BytesIO
 from resource import getrusage, RUSAGE_CHILDREN
@@ -770,9 +770,63 @@ class Molcas_wrapper(object):
       print('\nValidation passed.')
     self.rc = final_rc
 
+  @staticmethod
+  def _is_truthy_env(name):
+    return (get_utf8(name, default='').strip().upper() in ('1', 'ON', 'YES', 'TRUE'))
+
+  def _find_molcas_to_wfx(self):
+    candidates = [self.molcas, dirname(self.molcas)] + list(self.sources)
+    for root in candidates:
+      if (root):
+        cand = join(root, 'Tools', 'wfx_export', 'molcas_to_wfx.py')
+        if (isfile(cand)):
+          return cand
+    return None
+
+  def _export_aim_outputs(self):
+    do_wfx = (Molcas_wrapper._is_truthy_env('MOLCAS_WFX_EXPORT') or
+              Molcas_wrapper._is_truthy_env('MOLCAS_EXPORT_WFX'))
+    if (not do_wfx):
+      return
+    script = self._find_molcas_to_wfx()
+    if (script is None):
+      return
+    import sys
+    search_dirs = [self.output] if (self.output == self.scratch) else [self.output, self.scratch]
+    seen_h5 = set()
+    for sdir in search_dirs:
+      if (not isdir(sdir)):
+        continue
+      for suffix, flag in (('.krgas.h5', '--krgas-h5'), ('.rassi.h5', '--rassi-h5'), ('.scf.h5', '--scf-h5')):
+        for h5path in sorted(glob(join(sdir, '*' + suffix))):
+          base = basename(h5path)
+          if (base in seen_h5):
+            continue
+          seen_h5.add(base)
+          stem = base[:-3]
+          wfx_out = join(self.output, stem + '.wfx')
+          if (isfile(wfx_out)):
+            continue
+          cmd = [sys.executable, script, flag, h5path, '-o', wfx_out]
+          if (suffix == '.rassi.h5'):
+            proj = base[:-len(suffix)]
+            for opt_suf, opt_flag in (('.rasscf.h5', '--rasscf-h5'), ('.mclr.h5', '--mclr-h5')):
+              for d in search_dirs:
+                cand = join(d, proj + opt_suf)
+                if (isfile(cand)):
+                  cmd.extend([opt_flag, cand])
+                  break
+          try:
+            check_call(cmd)
+          except Exception as exc:
+            print('*** AIM WFX export warning for {0}: {1}'.format(base, exc))
+
   def auto(self):
     self.startup()
     set_utf8('MOLCAS_ITER', '0')
+    if (Molcas_wrapper._is_truthy_env('MOLCAS_WFX_EXPORT') and
+        get_utf8('MOLCAS_EXPORT_WFX', default='') == ''):
+      set_utf8('MOLCAS_EXPORT_WFX', '1')
     if (get_utf8('MOLCAS_VALIDATE') == 'FIRST'):
       self.validate()
       if (self.rc > 0):
@@ -791,6 +845,8 @@ class Molcas_wrapper(object):
         print('*** Extra labels in check file')
         self.rc = '_RC_CHECK_ERROR_'
       self.run_logue('epilogue')
+      if (self.rc_to_name(self.rc) == '_RC_ALL_IS_WELL_'):
+        self._export_aim_outputs()
     except KeyboardInterrupt:
       self.rc = '_RC_JOB_KILLED_'
     finally:

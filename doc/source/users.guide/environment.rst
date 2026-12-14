@@ -287,8 +287,11 @@ The most important environment variables, used in |molcas|:
     will assign 256MB for the working arrays.
     It is also possible to use Gb (Tb) to specify memory in Gb or Tb.
 
-  * MOLCAS_MEM is undefined --- The default amount of memory (1024MB),
-    will be allocated for the work arrays.
+  * MOLCAS_MEM is undefined --- The default amount of memory will be
+    allocated for the work arrays. This is the value of ``DEFMOLCASMEM`` in
+    the file :file:`molcas.rte`, which is set when |molcas| is configured
+    (CMake variable ``DEFMOLCASMEM``, by default 2048 MB on 64-bit systems,
+    or three quarters of the memory of the build host if that is less).
   * MOLCAS_MEM is defined but nonzero --- This amount of memory
     will be allocated.
 
@@ -413,6 +416,48 @@ The complete list of |molcas|-related environment variables:
               </HELP>
               </KEYWORD>
 
+:variable:`MOLCAS_EXPORT_WFX`
+  If set to ``1``, ``ON``, ``YES`` or ``TRUE`` (in any case), :program:`RASSI`
+  writes the AIM-WFX-3.0 / PGA-WFX-2.0 file :file:`$Project.rassi.wfx`, as with its keyword
+  :kword:`WFXExport`.
+
+  .. xmldoc:: <KEYWORD MODULE="ENVIRONMENT" NAME="MOLCAS_EXPORT_WFX" APPEAR="RASSI WFX export" KIND="CHOICE" LIST="----,YES" LEVEL="ADVANCED">
+              %%Keyword: MOLCAS_EXPORT_WFX <advanced>
+              <HELP>
+              If set to 1, ON, YES or TRUE, RASSI writes the AIM-WFX-3.0 / PGA-WFX-2.0 file
+              $Project.rassi.wfx, as with its keyword WFXExport.
+              </HELP>
+              </KEYWORD>
+
+:variable:`MOLCAS_WFX_EXPORT`
+  If set to ``1``, ``ON``, ``YES`` or ``TRUE`` (in any case), or via ``pymolcas --wfx``,
+  enables :variable:`MOLCAS_EXPORT_WFX` and exports AIM-WFX-3.0 / PGA-WFX-2.0 ``.wfx``
+  files from produced ``.krgas.h5``, ``.rassi.h5``, and ``.scf.h5`` checkpoints.
+
+  .. xmldoc:: <KEYWORD MODULE="ENVIRONMENT" NAME="MOLCAS_WFX_EXPORT" APPEAR="Post-run WFX export" KIND="CHOICE" LIST="----,YES" LEVEL="ADVANCED">
+              %%Keyword: MOLCAS_WFX_EXPORT <advanced>
+              <HELP>
+              If set to 1, ON, YES or TRUE, export AIM-WFX-3.0 / PGA-WFX-2.0 .wfx files
+              after the calculation completes.
+              </HELP>
+              </KEYWORD>
+
+:variable:`MOLCAS_AIM`
+  If set to ``1``, ``ON``, ``YES`` or ``TRUE`` (in any case), run the direct
+  in-memory AIM analysis in :program:`RASSI` or the KR-SA-GASSCF option of
+  :program:`RASSCF` (when built with ``-DAIM_DIRECT=ON``), as with the :kword:`AIM` and :kword:`KRAIm` keywords.
+  This requests topology and basin analysis without requiring a WFX file. In RASSI
+  it analyzes the first state; in KR-SA-GASSCF it analyzes root 1. See those keyword
+  entries for the density and pair-density coverage.
+
+  .. xmldoc:: <KEYWORD MODULE="ENVIRONMENT" NAME="MOLCAS_AIM" APPEAR="In-memory AIM" KIND="CHOICE" LIST="----,YES" LEVEL="ADVANCED">
+              %%Keyword: MOLCAS_AIM <advanced>
+              <HELP>
+              If set to 1, ON, YES or TRUE, run the direct in-memory AIM analysis in
+              RASSI state 1 or KR-SA-GASSCF root 1, as with AIM or KRAIm.
+              </HELP>
+              </KEYWORD>
+
 :variable:`MOLCAS_FIM`
   Activates the Files In Memory I/O layer. See :numref:`MT:sec:fim` for more details.
   *Note that this setting is available only in* |molcas| *compiled without Global
@@ -454,6 +499,22 @@ The complete list of |molcas|-related environment variables:
               This setting can be overwritten by running molcas with flag -clean:
 
                 molcas -clean input
+              </HELP>
+              </KEYWORD>
+
+:variable:`MOLCAS_KRGAS_HESSCHECK`
+  If set (to any value), the KR-SA-GASSCF option of :program:`RASSCF`
+  (:kword:`KRGAsscf`) compares its exact Hessian at the final point with
+  central finite differences of the analytic gradient and prints the largest
+  difference (test-suite label ``KRGAS_HESS_FDERR``). This is a test only; the
+  optimization never uses finite differences. Local addition to this working
+  tree.
+
+  .. xmldoc:: <KEYWORD MODULE="ENVIRONMENT" NAME="MOLCAS_KRGAS_HESSCHECK" APPEAR="KR-SA-GASSCF Hessian test" KIND="STRING" LEVEL="ADVANCED">
+              %%Keyword: MOLCAS_KRGAS_HESSCHECK <advanced>
+              <HELP>
+              If set, KR-SA-GASSCF (RASSCF, KRGAsscf) compares its exact Hessian with
+              finite differences of the gradient at the final point (a test only).
               </HELP>
               </KEYWORD>
 
@@ -759,10 +820,31 @@ The complete list of |molcas|-related environment variables:
               </HELP>
               </KEYWORD>
 
+:variable:`MOLCAS_WFX_FILE`
+  If set to a file name, :program:`RASSI` writes a PGA-WFX-2.0 file (as with
+  its keyword :kword:`WFXExport`) and the KR-SA-GASSCF option of
+  :program:`RASSCF` (:kword:`KRGAsscf`) writes its spinor WFX file (as with
+  its keyword :kword:`KRWFx`), each also to this path, replacing any existing
+  file. Local addition to this working tree.
+
+  .. xmldoc:: <KEYWORD MODULE="ENVIRONMENT" NAME="MOLCAS_WFX_FILE" APPEAR="PGA-WFX-2.0 file" KIND="STRING" LEVEL="ADVANCED">
+              %%Keyword: MOLCAS_WFX_FILE <advanced>
+              <HELP>
+              If set to a file name, RASSI (WFXExport) and the KR-SA-GASSCF option of
+              RASSCF (KRWFx) also write their PGA-WFX-2.0 file to this path. For both
+              it also switches the export on.
+              </HELP>
+              </KEYWORD>
+
 :variable:`MOLCAS_WORKDIR`
   A parent directory for all scratch areas. It can be set to an
   absolute PATH (recommended), to a relative PATH, or to a special value PWD
-  (to use current directory for scratch files)
+  (to use current directory for scratch files).
+  In this working tree, if neither :variable:`WorkDir` nor
+  :variable:`MOLCAS_WORKDIR` is set, the driver uses
+  :file:`/run/media/ecbrown/ssd2t2/ecbrown/scratch/openmolcas` if that
+  directory exists, and otherwise :variable:`TMPDIR` (default :file:`/tmp`),
+  and sets :variable:`MOLCAS_WORKDIR` to the directory used.
 
   .. xmldoc:: <KEYWORD MODULE="ENVIRONMENT" NAME="MOLCAS_WORKDIR" APPEAR="Top WORKDIR" KIND="CHOICE" LIST="?DIR" LEVEL="BASIC">
               %%Keyword: MOLCAS_WORKDIR <basic>
