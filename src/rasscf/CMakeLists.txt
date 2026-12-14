@@ -154,4 +154,14 @@ set (sources
      xmsrot.F90
 )
 
+if (AIM_DIRECT)
+  list (APPEND rasscf_deps aim_util)
+  list (APPEND rasscf_deplibs aim_util)
+  if (SINGLE_MOD_DIR)
+    list (APPEND rasscf_incs ${MAIN_MOD_DIR})
+  else ()
+    list (APPEND rasscf_incs ${MAIN_MOD_DIR}/aim_util)
+  endif ()
+endif ()
+
 include (${PROJECT_SOURCE_DIR}/cmake/prog_template.cmake)

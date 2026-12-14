@@ -138,8 +138,9 @@ if (";Debug;Garble;RelWithDebInfo;" MATCHES ";${CMAKE_BUILD_TYPE};" OR
 endif ()
 
 # External projects
-option (AIM_WFX  "Enable AIM-WFX-3.0 / PGA-WFX-2.0 wavefunction export"                                   ON)
-option (AIM_H5   "Enable canonical AIM HDF5 (.aim.h5 / .h5, libver V110) wavefunction export"                  ON)
+option (AIM_WFX    "Enable AIM-WFX-3.0 / PGA-WFX-2.0 wavefunction export"                                   ON)
+option (AIM_H5     "Enable canonical AIM HDF5 (.aim.h5 / .h5, libver V110) wavefunction export"                  ON)
+option (AIM_DIRECT "Build optional in-memory libaim 0.0.1 C17 bridge (src/aim_util)"                          OFF)
 option (DMRG     "Activate QCMaquis DMRG driver and library."                                                 OFF)
 option (EFPLIB   "Enable EFPLib library for effective fragment potentials (requires External/efp submodule)." OFF)
 option (GA_BUILD "Build Global Arrays."                                                                       OFF)
@@ -2232,6 +2233,7 @@ list (REMOVE_ITEM utils
   embedding_util
   hdf5_util
   msym_util
+  aim_util
 )
 list (REMOVE_ITEM progs
   parnell
@@ -2685,6 +2687,13 @@ endif ()
 # make sure these are installed
 if (LINALG STREQUAL "Internal")
   list (APPEND MOLCAS_LIBRARIES ${INTERNAL_LINALG})
+endif ()
+
+# build optional amalgamated C17 AIM + iso_c_binding bridge library
+if (AIM_DIRECT AND EXISTS "${OPENMOLCAS_DIR}/src/aim_util/CMakeLists.txt")
+  add_definitions (-D_AIM_DIRECT_)
+  add_subdirectory (src/aim_util ${PROJECT_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/aim_util)
+  list (APPEND MOLCAS_LIBRARIES aim_util)
 endif ()
 
 ################################################################################

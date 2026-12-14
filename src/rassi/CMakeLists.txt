@@ -130,4 +130,14 @@ set (sources
      ztrnsf_masked.F90
 )
 
+if (AIM_DIRECT)
+  list (APPEND rassi_deps aim_util)
+  list (APPEND rassi_deplibs aim_util)
+  if (SINGLE_MOD_DIR)
+    list (APPEND rassi_incs ${MAIN_MOD_DIR})
+  else ()
+    list (APPEND rassi_incs ${MAIN_MOD_DIR}/aim_util)
+  endif ()
+endif ()
+
 include (${PROJECT_SOURCE_DIR}/cmake/prog_template.cmake)
