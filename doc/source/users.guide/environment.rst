@@ -432,13 +432,26 @@ The complete list of |molcas|-related environment variables:
 :variable:`MOLCAS_WFX_EXPORT`
   If set to ``1``, ``ON``, ``YES`` or ``TRUE`` (in any case), or via ``pymolcas --wfx``,
   enables :variable:`MOLCAS_EXPORT_WFX` and exports AIM-WFX-3.0 / PGA-WFX-2.0 ``.wfx``
-  files from produced ``.krgas.h5``, ``.rassi.h5``, and ``.scf.h5`` checkpoints.
+  files from produced ``.krgas.h5``, ``.rassi.h5``, ``.rasscf.h5``, and ``.scf.h5`` checkpoints.
 
   .. xmldoc:: <KEYWORD MODULE="ENVIRONMENT" NAME="MOLCAS_WFX_EXPORT" APPEAR="Post-run WFX export" KIND="CHOICE" LIST="----,YES" LEVEL="ADVANCED">
               %%Keyword: MOLCAS_WFX_EXPORT <advanced>
               <HELP>
               If set to 1, ON, YES or TRUE, export AIM-WFX-3.0 / PGA-WFX-2.0 .wfx files
               after the calculation completes.
+              </HELP>
+              </KEYWORD>
+
+:variable:`MOLCAS_AIMH5_EXPORT`
+  If set to ``1``, ``ON``, ``YES`` or ``TRUE`` (in any case), or via ``pymolcas --aimh5``,
+  exports canonical 14-group AIM HDF5 (``.aim.h5``, ``libver=V110``) containers from
+  produced ``.krgas.h5``, ``.rassi.h5``, ``.rasscf.h5``, and ``.scf.h5`` checkpoints.
+
+  .. xmldoc:: <KEYWORD MODULE="ENVIRONMENT" NAME="MOLCAS_AIMH5_EXPORT" APPEAR="Post-run AIM HDF5 export" KIND="CHOICE" LIST="----,YES" LEVEL="ADVANCED">
+              %%Keyword: MOLCAS_AIMH5_EXPORT <advanced>
+              <HELP>
+              If set to 1, ON, YES or TRUE, export canonical 14-group AIM HDF5 (.aim.h5)
+              files after the calculation completes.
               </HELP>
               </KEYWORD>
 

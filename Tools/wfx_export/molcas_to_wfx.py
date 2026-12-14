@@ -37,8 +37,19 @@ ELEM_SYM = [
     "Bq", "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
     "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar", "K", "Ca", "Sc",
     "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge",
-    "As", "Se", "Br", "Kr",
+    "As", "Se", "Br", "Kr", "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc",
+    "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "I", "Xe",
+    "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Pm", "Sm", "Eu", "Gd", "Tb",
+    "Dy", "Ho", "Er", "Tm", "Yb", "Lu", "Hf", "Ta", "W", "Re", "Os",
+    "Ir", "Pt", "Au", "Hg", "Tl", "Pb", "Bi", "Po", "At", "Rn", "Fr",
+    "Ra", "Ac", "Th", "Pa", "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf",
+    "Es", "Fm", "Md", "No", "Lr", "Rf", "Db", "Sg", "Bh", "Hs", "Mt",
+    "Ds", "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og",
 ]
+
+
+def _elem_sym(z: int) -> str:
+    return ELEM_SYM[z] if 0 <= z < len(ELEM_SYM) else f"E{z}"
 
 
 def dblfac(n: int) -> float:
@@ -316,12 +327,12 @@ def expand_desym_orbitals(bf_ids, prim_ids, prims, C_desym):
 
 
 def export_scf_h5_to_wfx(scf_h5, out_wfx):
-    """Export a paired restricted SCF density in standard WFX form."""
+    """Export a restricted or unrestricted SCF density in AIM-WFX-3.0 .wfx form."""
     with h5py.File(scf_h5, "r") as fi:
-        module = fi.attrs["MOLCAS_MODULE"].decode().strip()
-        model = fi.attrs["ORBITAL_TYPE"].decode().strip()
-        if module != "SCF" or not model.endswith("-RHF"):
-            raise ValueError("the SCF WFX export currently requires paired restricted orbitals")
+        module = fi.attrs["MOLCAS_MODULE"].decode().strip() if isinstance(fi.attrs["MOLCAS_MODULE"], (bytes, np.bytes_)) else str(fi.attrs["MOLCAS_MODULE"]).strip()
+        model = fi.attrs["ORBITAL_TYPE"].decode().strip() if isinstance(fi.attrs["ORBITAL_TYPE"], (bytes, np.bytes_)) else str(fi.attrs["ORBITAL_TYPE"]).strip()
+        if module != "SCF" or (not model.endswith("-RHF") and not model.endswith("-UHF")):
+            raise ValueError(f"Unsupported SCF checkpoint type: {module} / {model}")
         nbas = np.asarray(fi.attrs["NBAS"], dtype=int)
         nbf = int(nbas.sum())
         desym = "DESYM_" if int(fi.attrs["NSYM"]) > 1 else ""
@@ -332,31 +343,69 @@ def export_scf_h5_to_wfx(scf_h5, out_wfx):
         to_cartesian_centers = (
             fi["DESYM_MATRIX"][:].reshape((nbf, nbf), order="F") if desym else np.eye(nbf)
         )
-        occ = fi["MO_OCCUPATIONS"][:]
-        if not np.all((occ == 0) | (occ == 2)):
-            raise ValueError("expected zero or double occupation in the restricted SCF checkpoint")
-        used = occ > 0
-        if not np.any(used):
-            raise ValueError("the SCF checkpoint contains no occupied orbitals")
-        C_so = unpack_sym_blocks(fi["MO_VECTORS"][:], 1, nbas)[:, used]
         S_so = unpack_sym_blocks(fi["AO_OVERLAP_MATRIX"][:], 1, nbas)
-        gram_error = float(np.max(np.abs(C_so.T @ S_so @ C_so - np.eye(np.count_nonzero(used)))))
-        if not np.isfinite(gram_error) or gram_error > 1e-7:
-            raise ValueError(f"occupied orbitals fail the OpenMolcas overlap check ({gram_error:.3g})")
-        prims, coeff = expand_desym_orbitals(
-            bf_ids, fi["PRIMITIVE_IDS"][:], fi["PRIMITIVES"][:], to_cartesian_centers @ C_so
-        )
-        energies = fi["MO_ENERGIES"][:][used]
         energy = float(fi["ENERGY"][()])
+        prim_ids = fi["PRIMITIVE_IDS"][:]
+        prims_raw = fi["PRIMITIVES"][:]
 
-    nocc = int(np.count_nonzero(used))
-    nelec = 2 * nocc
+        if model.endswith("-RHF"):
+            occ_all = np.asarray(fi["MO_OCCUPATIONS"][:], dtype=float)
+            if not np.all((np.abs(occ_all) < 1e-10) | (np.abs(occ_all - 2.0) < 1e-10)):
+                raise ValueError("expected zero or double occupation in the restricted SCF checkpoint")
+            used = occ_all > 1e-10
+            if not np.any(used):
+                raise ValueError("the SCF checkpoint contains no occupied orbitals")
+            C_so = unpack_sym_blocks(fi["MO_VECTORS"][:], 1, nbas)[:, used]
+            gram_error = float(np.max(np.abs(C_so.T @ S_so @ C_so - np.eye(np.count_nonzero(used)))))
+            if not np.isfinite(gram_error) or gram_error > 1e-7:
+                raise ValueError(f"occupied orbitals fail the OpenMolcas overlap check ({gram_error:.3g})")
+            prims, coeff = expand_desym_orbitals(bf_ids, prim_ids, prims_raw, to_cartesian_centers @ C_so)
+            occ = occ_all[used]
+            energies = np.asarray(fi["MO_ENERGIES"][:], dtype=float)[used]
+            spin_types = ["Alpha and Beta"] * len(occ)
+            nalpha = int(np.count_nonzero(used))
+            nbeta = nalpha
+            mult = 1
+        else:
+            occ_a_all = np.asarray(fi["MO_ALPHA_OCCUPATIONS"][:], dtype=float)
+            occ_b_all = np.asarray(fi["MO_BETA_OCCUPATIONS"][:], dtype=float)
+            used_a = occ_a_all > 1e-10
+            used_b = occ_b_all > 1e-10
+            C_a = unpack_sym_blocks(fi["MO_ALPHA_VECTORS"][:], 1, nbas)[:, used_a]
+            C_b = unpack_sym_blocks(fi["MO_BETA_VECTORS"][:], 1, nbas)[:, used_b]
+            gram_a = float(np.max(np.abs(C_a.T @ S_so @ C_a - np.eye(C_a.shape[1])))) if C_a.shape[1] else 0.0
+            gram_b = float(np.max(np.abs(C_b.T @ S_so @ C_b - np.eye(C_b.shape[1])))) if C_b.shape[1] else 0.0
+            gram_error = max(gram_a, gram_b)
+            if not np.isfinite(gram_error) or gram_error > 1e-7:
+                raise ValueError(f"UHF occupied orbitals fail overlap check ({gram_error:.3g})")
+            C_comb = np.column_stack([C_a, C_b]) if (C_a.shape[1] + C_b.shape[1]) > 0 else np.zeros((nbf, 0))
+            if C_comb.shape[1] == 0:
+                raise ValueError("the UHF checkpoint contains no occupied orbitals")
+            prims, coeff = expand_desym_orbitals(bf_ids, prim_ids, prims_raw, to_cartesian_centers @ C_comb)
+            occ = np.concatenate([occ_a_all[used_a], occ_b_all[used_b]])
+            ene_a = np.asarray(fi["MO_ALPHA_ENERGIES"][:], dtype=float)[used_a]
+            ene_b = np.asarray(fi["MO_BETA_ENERGIES"][:], dtype=float)[used_b]
+            energies = np.concatenate([ene_a, ene_b])
+            spin_types = (["Alpha"] * int(np.count_nonzero(used_a))) + (["Beta"] * int(np.count_nonzero(used_b)))
+            nalpha = int(round(float(np.sum(occ_a_all[used_a]))))
+            nbeta = int(round(float(np.sum(occ_b_all[used_b]))))
+            mult = abs(nalpha - nbeta) + 1
+
+    nocc = len(occ)
+    nelec = int(round(float(np.sum(occ))))
     centers, types, exponents = zip(*prims)
     overlap, kinetic = compute_primitive_overlap_and_kinetic(coords, prims)
-    primitive_gram_error = float(np.max(np.abs(coeff.T @ overlap @ coeff - np.eye(nocc))))
+    if model.endswith("-RHF"):
+        primitive_gram_error = float(np.max(np.abs(coeff.T @ overlap @ coeff - np.eye(nocc))))
+    else:
+        na_cnt = sum(1 for s in spin_types if s == "Alpha")
+        nb_cnt = nocc - na_cnt
+        err_a = float(np.max(np.abs(coeff[:, :na_cnt].T @ overlap @ coeff[:, :na_cnt] - np.eye(na_cnt)))) if na_cnt else 0.0
+        err_b = float(np.max(np.abs(coeff[:, na_cnt:].T @ overlap @ coeff[:, na_cnt:] - np.eye(nb_cnt)))) if nb_cnt else 0.0
+        primitive_gram_error = max(err_a, err_b)
     if not np.isfinite(primitive_gram_error) or primitive_gram_error > 1e-7:
         raise ValueError(f"expanded occupied orbitals fail the primitive overlap check ({primitive_gram_error:.3g})")
-    kinetic_energy = float(2.0 * np.einsum("pi,pq,qi->", coeff, kinetic, coeff, optimize=True))
+    kinetic_energy = float(np.einsum("i,pi,pq,qi->", occ, coeff, kinetic, coeff, optimize=True))
     if not np.isfinite(kinetic_energy) or kinetic_energy <= 0:
         raise ValueError("the exported orbitals do not have a positive kinetic energy")
     sections = {
@@ -368,36 +417,245 @@ def export_scf_h5_to_wfx(scf_h5, out_wfx):
         "Number of Perturbations": "0",
         "Net Charge": f"{np.sum(charges) - nelec:.16e}",
         "Number of Electrons": str(nelec),
-        "Number of Alpha Electrons": str(nocc),
-        "Number of Beta Electrons": str(nocc),
-        "Electronic Spin Multiplicity": "1",
+        "Number of Alpha Electrons": str(nalpha),
+        "Number of Beta Electrons": str(nbeta),
+        "Electronic Spin Multiplicity": str(mult),
         "Model": model,
-        "Nuclear Names": "\n".join(f"{ELEM_SYM[int(z)]}{i}" for i, z in enumerate(atnums, 1)),
+        "Nuclear Names": "\n".join(f"{_elem_sym(int(z))}{i}" for i, z in enumerate(atnums, 1)),
         "Atomic Numbers": fmt_ints(atnums),
         "Nuclear Charges": fmt_floats(charges),
         "Nuclear Cartesian Coordinates": "\n".join(" ".join(f"{x:.16e}" for x in r) for r in coords),
         "Primitive Centers": fmt_ints(centers),
         "Primitive Types": fmt_ints(types),
         "Primitive Exponents": fmt_floats(exponents),
-        "Molecular Orbital Occupation Numbers": fmt_floats(occ[used]),
+        "Molecular Orbital Occupation Numbers": fmt_floats(occ),
         "Molecular Orbital Energies": fmt_floats(energies),
-        "Molecular Orbital Spin Types": "\n".join(["Alpha and Beta"] * nocc),
+        "Molecular Orbital Spin Types": "\n".join(spin_types),
         "Molecular Orbital Primitive Coefficients": "\n".join(
             f"<MO Number>\n{i + 1}\n</MO Number>\n{fmt_floats(coeff[:, i])}" for i in range(nocc)
         ),
         "Energy = T + Vne + Vee + Vnn": f"{energy:.16e}",
         "Virial Ratio (-V/T)": f"{1.0 - energy / kinetic_energy:.16e}",
     }
+    os.makedirs(os.path.dirname(os.path.abspath(out_wfx)), exist_ok=True)
     with open(out_wfx, "w", encoding="ascii") as out:
         for tag, body in sections.items():
             out.write(f"<{tag}>\n{body}\n</{tag}>\n")
         out.write("<AIM Extended WFX Version>\n AIM-WFX-3.0 OPENMOLCAS\n</AIM Extended WFX Version>\n")
+        if model.startswith("DFT") or ("-" in model and not model.startswith("SCF")):
+            out.write("<AIM Pair Density Unavailable>\n 1\n</AIM Pair Density Unavailable>\n")
         out.write("<End of WFX File>\n")
     return {
         "path": os.fspath(out_wfx), "model": model, "electrons": nelec,
         "occupied_orbitals": nocc, "primitives": len(prims), "energy_hartree": energy,
         "occupied_overlap_error": gram_error,
         "primitive_overlap_error": primitive_gram_error, "kinetic_energy_hartree": kinetic_energy,
+    }
+
+
+def export_rasscf_h5_to_wfx(rasscf_h5: str, out_wfx: str) -> Dict:
+    """Export a standalone OpenMolcas $Project.rasscf.h5 checkpoint into AIM-WFX-3.0 / PGA-WFX-2.0 .wfx."""
+    with h5py.File(rasscf_h5, "r") as fi:
+        nsym = int(fi.attrs["NSYM"])
+        nbas = np.asarray(fi.attrs["NBAS"], dtype=int)
+        nbast = int(np.sum(nbas))
+        mult = int(fi.attrs.get("SPINMULT", 1))
+        nroots = int(fi.attrs.get("NROOTS", 1))
+        weights = np.asarray(fi.attrs.get("STATE_WEIGHT", np.full(nroots, 1.0 / nroots)), dtype=float)
+        if len(weights) < nroots:
+            weights = np.full(nroots, 1.0 / nroots)
+
+        desym = "DESYM_" if nsym > 1 else ""
+        coords = np.asarray(fi[desym + "CENTER_COORDINATES"][:], dtype=float)
+        atnums = np.asarray(fi[desym + "CENTER_ATNUMS"][:], dtype=int)
+        charges = np.asarray(fi[desym + "CENTER_CHARGES"][:], dtype=float)
+        bf_ids = np.asarray(fi[desym + "BASIS_FUNCTION_IDS"][:], dtype=int)
+        sm = np.asarray(fi["DESYM_MATRIX"][:], dtype=float).reshape((nbast, nbast), order="F") if nsym > 1 else np.eye(nbast)
+
+        prim_ids = np.asarray(fi["PRIMITIVE_IDS"][:], dtype=int)
+        prims_raw = np.asarray(fi["PRIMITIVES"][:], dtype=float)
+        C_so = unpack_sym_blocks(np.asarray(fi["MO_VECTORS"][:], dtype=float), 1, nbas)
+        C_desym = sm @ C_so
+        prim_list, C_prim = expand_desym_orbitals(bf_ids, prim_ids, prims_raw, C_desym)
+        nprim_wfx = len(prim_list)
+
+        S_prim, Tkin_prim = compute_primitive_overlap_and_kinetic(coords, prim_list)
+        mo_ovlp_err = float(np.max(np.abs(C_prim.T @ S_prim @ C_prim - np.eye(nbast))))
+        Tkin_mo = C_prim.T @ Tkin_prim @ C_prim
+
+        tp_raw = [x.decode("utf-8") if isinstance(x, (bytes, np.bytes_)) else str(x) for x in fi["MO_TYPEINDICES"][:]]
+        orb_ene = np.asarray(fi["MO_ENERGIES"][:], dtype=float) if "MO_ENERGIES" in fi else np.zeros(nbast, dtype=float)
+        energies = np.asarray(fi["ROOT_ENERGIES"][:], dtype=float)
+
+        inact_idx = [idx for idx, t in enumerate(tp_raw) if t.strip() in ("F", "I")]
+        act_idx = [idx for idx, t in enumerate(tp_raw) if t.strip() in ("1", "2", "3")]
+        nac = len(act_idx)
+
+        d_act_all = np.asarray(fi["DENSITY_MATRIX"][:], dtype=float)
+        # h5py reads Fortran [NAC, NAC, lRoots] as [lRoots, NAC, NAC] (with transposed inner matrix)
+        D_ci_mo: Dict[int, np.ndarray] = {}
+        for r in range(nroots):
+            D_r = np.zeros((nbast, nbast), dtype=float)
+            for p in inact_idx:
+                D_r[p, p] = 2.0
+            if nac > 0:
+                d_sub = d_act_all[r].T
+                d_sub = 0.5 * (d_sub + d_sub.T)
+                D_r[np.ix_(act_idx, act_idx)] = d_sub
+            D_ci_mo[r + 1] = D_r
+
+        efield = np.asarray(fi.attrs["EXT_EFIELD"], dtype=float) if "EXT_EFIELD" in fi.attrs else np.zeros(3)
+        efg = np.asarray(fi.attrs["EXT_EFG"], dtype=float) if "EXT_EFG" in fi.attrs else np.zeros(6)
+        bfield = np.zeros(3)
+
+    nelec = int(round(float(np.trace(D_ci_mo[1]))))
+    nalpha = (nelec + mult - 1) // 2
+    nbeta = nelec - nalpha
+    net_chg = float(np.sum(charges) - nelec)
+
+    evals, U_no = np.linalg.eigh(-D_ci_mo[1])
+    no_occ_all = np.where(np.abs(-evals) < 1e-15, 0.0, -evals)
+    no_cnt = max(1, int(np.sum(no_occ_all > 1e-12)))
+    no_occ = no_occ_all[:no_cnt]
+    C_prim_no = C_prim @ U_no[:, :no_cnt]
+    no_ene = np.diag(U_no[:, :no_cnt].T @ np.diag(orb_ene) @ U_no[:, :no_cnt])
+
+    T1_kin = float(np.sum(Tkin_mo * D_ci_mo[1]))
+    virial1 = -(float(energies[0]) - T1_kin) / T1_kin if abs(T1_kin) > 1e-12 else 2.0
+
+    prefix = {1: "S", 2: "D", 3: "T", 4: "Q"}.get(mult, f"{mult}M")
+    st_labels = [f"{prefix}{r + 1}" for r in range(nroots)]
+
+    out_lines = [
+        "<Title>",
+        " OpenMolcas RASSCF Expanded Wavefunction (AIM-WFX-3.0 / PGA-WFX-2.0)",
+        "</Title>",
+        "<Keywords>",
+        " GTO",
+        "</Keywords>",
+        "<Number of Nuclei>",
+        f" {len(atnums)}",
+        "</Number of Nuclei>",
+        "<Number of Primitives>",
+        f" {nprim_wfx}",
+        "</Number of Primitives>",
+        "<Number of Occupied Molecular Orbitals>",
+        f" {no_cnt}",
+        "</Number of Occupied Molecular Orbitals>",
+        "<Number of Perturbations>",
+        " 0",
+        "</Number of Perturbations>",
+        "<Net Charge>",
+        f" {net_chg:23.15E}",
+        "</Net Charge>",
+        "<Number of Electrons>",
+        f" {nelec}",
+        "</Number of Electrons>",
+        "<Number of Alpha Electrons>",
+        f" {nalpha}",
+        "</Number of Alpha Electrons>",
+        "<Number of Beta Electrons>",
+        f" {nbeta}",
+        "</Number of Beta Electrons>",
+        "<Electronic Spin Multiplicity>",
+        f" {mult}",
+        "</Electronic Spin Multiplicity>",
+        "<Model>",
+        " SA-RASSCF (OpenMolcas)",
+        "</Model>",
+        "<Nuclear Names>",
+    ] + [f" {_elem_sym(int(z))}{i + 1}" for i, z in enumerate(atnums)] + [
+        "</Nuclear Names>",
+        "<Atomic Numbers>",
+        *[f" {int(z)}" for z in atnums],
+        "</Atomic Numbers>",
+        "<Nuclear Charges>",
+        *[f" {float(q):23.15E}" for q in charges],
+        "</Nuclear Charges>",
+        "<Nuclear Cartesian Coordinates>",
+        *[f" {r[0]:23.15E} {r[1]:23.15E} {r[2]:23.15E}" for r in coords],
+        "</Nuclear Cartesian Coordinates>",
+        "<Primitive Centers>",
+        fmt_ints([p[0] for p in prim_list]),
+        "</Primitive Centers>",
+        "<Primitive Types>",
+        fmt_ints([p[1] for p in prim_list]),
+        "</Primitive Types>",
+        "<Primitive Exponents>",
+        fmt_floats(np.array([p[2] for p in prim_list])),
+        "</Primitive Exponents>",
+        "<Molecular Orbital Occupation Numbers>",
+        fmt_floats(no_occ),
+        "</Molecular Orbital Occupation Numbers>",
+        "<Molecular Orbital Energies>",
+        fmt_floats(no_ene),
+        "</Molecular Orbital Energies>",
+        "<Molecular Orbital Spin Types>",
+        *([" Alpha and Beta"] * no_cnt),
+        "</Molecular Orbital Spin Types>",
+        "<Molecular Orbital Primitive Coefficients>",
+    ]
+    for p in range(no_cnt):
+        out_lines += ["<MO Number>", f" {p + 1}", "</MO Number>", fmt_floats(C_prim_no[:, p])]
+    out_lines += [
+        "</Molecular Orbital Primitive Coefficients>",
+        "<Energy = T + Vne + Vee + Vnn>",
+        f" {float(energies[0]):23.15E}",
+        "</Energy = T + Vne + Vee + Vnn>",
+        "<Virial Ratio (-V/T)>",
+        f" {virial1:23.15E}",
+        "</Virial Ratio (-V/T)>",
+        "<AIM Extended WFX Version>",
+        " AIM-WFX-3.0 OPENMOLCAS",
+        "</AIM Extended WFX Version>",
+        "<PGA Extended WFX Version>",
+        " PGA-WFX-2.0 OPENMOLCAS",
+        "</PGA Extended WFX Version>",
+        "<Field Sign Convention>",
+        " FieldSignConvention: H_int = -mu.E",
+        "</Field Sign Convention>",
+        "<Extended MO Count>",
+        f" {nbast}",
+        "</Extended MO Count>",
+        "<Extended MO Primitive Coefficients>",
+    ]
+    for p in range(nbast):
+        out_lines += ["<MO Number>", f" {p + 1}", "</MO Number>", fmt_floats(C_prim[:, p])]
+    out_lines += [
+        "</Extended MO Primitive Coefficients>",
+        "<External Electromagnetic Fields>",
+        f" {efield[0]:23.15E} {efield[1]:23.15E} {efield[2]:23.15E}",
+        f" {bfield[0]:23.15E} {bfield[1]:23.15E} {bfield[2]:23.15E}",
+        " " + " ".join(f"{v:23.15E}" for v in efg),
+        "</External Electromagnetic Fields>",
+        "<State Ensemble Metadata>",
+        f" {nroots}",
+    ]
+    for i in range(nroots):
+        out_lines.append(f" {i + 1:4d}  {mult:4d}  {1:4d}  {weights[i]:23.15E}  {float(energies[i]):23.15E}  {st_labels[i]}")
+    out_lines += ["</State Ensemble Metadata>", "<State Specific 1-RDMs>"]
+    for i in range(1, nroots + 1):
+        out_lines += ["<RDM Block>", f" {i}  CI_UNRELAXED", fmt_floats(D_ci_mo[i].ravel(order="C")), "</RDM Block>"]
+    out_lines += [
+        "</State Specific 1-RDMs>",
+        "<State Interaction Matrix Elements>",
+        "</State Interaction Matrix Elements>",
+        "<End of WFX File>",
+    ]
+    os.makedirs(os.path.dirname(os.path.abspath(out_wfx)), exist_ok=True)
+    with open(out_wfx, "w", encoding="utf-8") as fw:
+        fw.write("\n".join(out_lines) + "\n")
+
+    return {
+        "wfx_file": os.path.abspath(out_wfx),
+        "n_nuc": len(atnums),
+        "n_prim": nprim_wfx,
+        "n_mo": nbast,
+        "n_elec": nelec,
+        "n_states": nroots,
+        "max_mo_overlap_error": mo_ovlp_err,
+        "energies_hartree": energies.tolist(),
+        "state_labels": st_labels,
     }
 
 
@@ -1643,13 +1901,17 @@ def read_aim_results(wfx_path_or_text: Union[str, Path]) -> Dict[str, Any]:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="OpenMolcas HDF5 to AIM-WFX-3.0 / PGA-WFX-2.0 Exporter & Verifier")
-    parser.add_argument("--scf-h5", help="Path to a paired restricted $Project.scf.h5")
+    parser = argparse.ArgumentParser(description="OpenMolcas HDF5 to AIM-WFX-3.0 / PGA-WFX-2.0 & AIM HDF5 Exporter")
+    parser.add_argument("--scf-h5", help="Path to $Project.scf.h5")
     parser.add_argument("--rassi-h5", help="Path to $Project.rassi.h5")
     parser.add_argument("--krgas-h5", help="Path to $Project.krgas.h5 (2c Quaternion KR/KU-SA-GASSCF)")
-    parser.add_argument("--rasscf-h5", help="Optional path to $Project.rasscf.h5 for MO_VECTORS/MO_ENERGIES")
+    parser.add_argument("--rasscf-h5", help="Path to $Project.rasscf.h5 (standalone or MO_VECTORS/MO_ENERGIES)")
     parser.add_argument("--mclr-h5", help="Optional path to $Project.mclr.h5 for Z-vector relaxed 1-RDMs")
     parser.add_argument("-o", "--output", help="Output .wfx file path")
+    parser.add_argument("--aimh5", help="Canonical AIM HDF5 container path (<job>.aim.h5 / .h5)")
+    parser.add_argument("--molecule", default=None, help="Optional molecule ID (/molecules/<mol_id>) inside a multi-molecule AIM HDF5 file")
+    parser.add_argument("--to-aimh5", dest="to_aimh5", default=None, help="Convert an existing .wfx file directly to --aimh5")
+    parser.add_argument("--to-wfx", dest="to_wfx", default=None, help="Export an existing AIM HDF5 file (or --molecule) to -o/--output .wfx")
     parser.add_argument("--efield", nargs=3, type=float, help="Override external electric field Ex Ey Ez (au)")
     parser.add_argument("--bfield", nargs=3, type=float, help="Override external magnetic field Bx By Bz (au)")
     parser.add_argument("--efg", nargs=6, type=float, help="Override external traceless EFG xx xy xz yy yz zz (au)")
@@ -1659,46 +1921,83 @@ def main():
     args = parser.parse_args()
 
     result = {}
-    if args.krgas_h5:
+    if args.to_aimh5:
+        if not args.aimh5:
+            parser.error("--to-aimh5 requires --aimh5")
+        import molcas_aimh5 as mh5_exp
+        mh5_exp.write_aimh5_from_wfx(args.to_aimh5, args.aimh5, mol_id=args.molecule)
+        result["aimh5"] = mh5_exp.verify_aimh5_against_wfx(args.to_aimh5, args.aimh5, mol_id=args.molecule)
+    elif args.to_wfx:
         if not args.output:
-            args.output = re.sub(r"\.h5$", "", args.krgas_h5) + ".wfx"
+            parser.error("--to-wfx requires -o/--output")
+        import molcas_aimh5 as mh5_exp
+        mh5_exp.export_aimh5_to_wfx(args.to_wfx, args.output, mol_id=args.molecule)
+        result["verify"] = verify_wfx_file(args.output)
+    elif args.krgas_h5:
+        src = args.krgas_h5
+        wfx_path = args.output or (re.sub(r"\.h5$", "", src) + ".wfx")
         result["export"] = export_krgas_h5_to_wfx(
-            krgas_h5=args.krgas_h5,
-            out_wfx=args.output,
+            krgas_h5=src,
+            out_wfx=wfx_path,
             efield_override=args.efield,
             bfield_override=args.bfield,
             efg_override=args.efg,
         )
-        result["verify"] = verify_wfx_file(args.output)
+        result["verify"] = verify_wfx_file(wfx_path)
+        if args.aimh5:
+            import molcas_aimh5 as mh5_exp
+            ao_ints = mh5_exp.extract_ao_integrals_from_molcas_h5(src)
+            mh5_exp.write_aimh5_from_wfx(wfx_path, args.aimh5, mol_id=args.molecule, ao_integrals=ao_ints)
+            result["aimh5"] = mh5_exp.verify_aimh5_against_wfx(wfx_path, args.aimh5, mol_id=args.molecule)
     elif args.rassi_h5:
-        if not args.output:
-            args.output = re.sub(r"\.h5$", "", args.rassi_h5) + ".wfx"
+        src = args.rassi_h5
+        wfx_path = args.output or (re.sub(r"\.h5$", "", src) + ".wfx")
         result["export"] = export_h5_to_wfx(
-            rassi_h5=args.rassi_h5,
-            out_wfx=args.output,
+            rassi_h5=src,
+            out_wfx=wfx_path,
             rasscf_h5=args.rasscf_h5,
             mclr_h5=args.mclr_h5,
             efield_override=args.efield,
             bfield_override=args.bfield,
             efg_override=args.efg,
         )
-        result["verify"] = verify_wfx_file(args.output)
+        result["verify"] = verify_wfx_file(wfx_path)
+        if args.aimh5:
+            import molcas_aimh5 as mh5_exp
+            ao_ints = mh5_exp.extract_ao_integrals_from_molcas_h5(src)
+            mh5_exp.write_aimh5_from_wfx(wfx_path, args.aimh5, mol_id=args.molecule, ao_integrals=ao_ints)
+            result["aimh5"] = mh5_exp.verify_aimh5_against_wfx(wfx_path, args.aimh5, mol_id=args.molecule)
+    elif args.rasscf_h5:
+        src = args.rasscf_h5
+        wfx_path = args.output or (re.sub(r"\.h5$", "", src) + ".wfx")
+        result["export"] = export_rasscf_h5_to_wfx(src, wfx_path)
+        result["verify"] = verify_wfx_file(wfx_path)
+        if args.aimh5:
+            import molcas_aimh5 as mh5_exp
+            ao_ints = mh5_exp.extract_ao_integrals_from_molcas_h5(src)
+            mh5_exp.write_aimh5_from_wfx(wfx_path, args.aimh5, mol_id=args.molecule, ao_integrals=ao_ints)
+            result["aimh5"] = mh5_exp.verify_aimh5_against_wfx(wfx_path, args.aimh5, mol_id=args.molecule)
     elif args.scf_h5:
-        if not args.output:
-            args.output = re.sub(r"\.h5$", "", args.scf_h5) + ".wfx"
-        result["export"] = export_scf_h5_to_wfx(args.scf_h5, args.output)
+        src = args.scf_h5
+        wfx_path = args.output or (re.sub(r"\.h5$", "", src) + ".wfx")
+        result["export"] = export_scf_h5_to_wfx(src, wfx_path)
+        if args.aimh5:
+            import molcas_aimh5 as mh5_exp
+            ao_ints = mh5_exp.extract_ao_integrals_from_molcas_h5(src)
+            mh5_exp.write_aimh5_from_wfx(wfx_path, args.aimh5, mol_id=args.molecule, ao_integrals=ao_ints)
+            result["aimh5"] = mh5_exp.verify_aimh5_against_wfx(wfx_path, args.aimh5, mol_id=args.molecule)
     elif args.verify_wfx:
         result["verify"] = verify_wfx_file(args.verify_wfx)
     elif args.read_aim:
         result["aim"] = read_aim_results(args.read_aim)
     else:
-        parser.error("Provide --rassi-h5, --krgas-h5, --scf-h5, --verify-wfx, or --read-aim")
+        parser.error("Provide --rassi-h5, --rasscf-h5, --krgas-h5, --scf-h5, --to-aimh5, --to-wfx, --verify-wfx, or --read-aim")
 
     if args.json_out:
         os.makedirs(os.path.dirname(os.path.abspath(args.json_out)), exist_ok=True)
         with open(args.json_out, "w", encoding="utf-8") as fj:
             json.dump(result, fj, indent=2)
-    print(json.dumps(result.get("verify", result.get("aim", result.get("export"))), indent=2))
+    print(json.dumps(result.get("aimh5", result.get("verify", result.get("aim", result.get("export")))), indent=2))
 
 
 if __name__ == "__main__":

@@ -89,6 +89,7 @@ def main(my_name):
   parser.add_argument('--banner', help='print banner (includes version and compilation info)', action='store_true')
   parser.add_argument('--not-here', help='do not try to find MOLCAS in the current directory (and parents)', action='store_true')
   parser.add_argument('--wfx', help='export AIM-WFX-3.0 / PGA-WFX-2.0 .wfx files after calculation', action='store_true')
+  parser.add_argument('--aimh5', help='export canonical 14-group AIM HDF5 (.aim.h5) files after calculation', action='store_true')
   parser.add_argument('-l', '--license', help=argparse.SUPPRESS or 'check if there is a valid license', action='store_true')
   parser.add_argument('filename', help='input file or script', nargs='?', metavar='input_file | script')
   parser.add_argument('extra', help='additional arguments passed to the script', nargs=argparse.REMAINDER, metavar='...')
@@ -159,6 +160,9 @@ def main(my_name):
 
   if (args['wfx']):
     os.environ['MOLCAS_WFX_EXPORT'] = '1'
+
+  if (args['aimh5']):
+    os.environ['MOLCAS_AIMH5_EXPORT'] = '1'
 
   # Initialize the system
   if (args['files'] and args['filename']):

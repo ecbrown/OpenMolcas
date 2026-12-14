@@ -786,7 +786,8 @@ class Molcas_wrapper(object):
   def _export_aim_outputs(self):
     do_wfx = (Molcas_wrapper._is_truthy_env('MOLCAS_WFX_EXPORT') or
               Molcas_wrapper._is_truthy_env('MOLCAS_EXPORT_WFX'))
-    if (not do_wfx):
+    do_aimh5 = Molcas_wrapper._is_truthy_env('MOLCAS_AIMH5_EXPORT')
+    if (not (do_wfx or do_aimh5)):
       return
     script = self._find_molcas_to_wfx()
     if (script is None):
@@ -797,7 +798,8 @@ class Molcas_wrapper(object):
     for sdir in search_dirs:
       if (not isdir(sdir)):
         continue
-      for suffix, flag in (('.krgas.h5', '--krgas-h5'), ('.rassi.h5', '--rassi-h5'), ('.scf.h5', '--scf-h5')):
+      for suffix, flag in (('.krgas.h5', '--krgas-h5'), ('.rassi.h5', '--rassi-h5'),
+                           ('.rasscf.h5', '--rasscf-h5'), ('.scf.h5', '--scf-h5')):
         for h5path in sorted(glob(join(sdir, '*' + suffix))):
           base = basename(h5path)
           if (base in seen_h5):
@@ -805,9 +807,15 @@ class Molcas_wrapper(object):
           seen_h5.add(base)
           stem = base[:-3]
           wfx_out = join(self.output, stem + '.wfx')
-          if (isfile(wfx_out)):
+          aimh5_out = join(self.output, stem + '.aim.h5')
+          need_wfx = do_wfx and (not isfile(wfx_out))
+          need_h5 = do_aimh5 and (not isfile(aimh5_out))
+          if (not (need_wfx or need_h5)):
             continue
-          cmd = [sys.executable, script, flag, h5path, '-o', wfx_out]
+          wfx_arg = wfx_out if do_wfx else join(self.scratch, stem + '._tmp_aim.wfx')
+          cmd = [sys.executable, script, flag, h5path, '-o', wfx_arg]
+          if (need_h5):
+            cmd.extend(['--aimh5', aimh5_out])
           if (suffix == '.rassi.h5'):
             proj = base[:-len(suffix)]
             for opt_suf, opt_flag in (('.rasscf.h5', '--rasscf-h5'), ('.mclr.h5', '--mclr-h5')):
@@ -819,7 +827,13 @@ class Molcas_wrapper(object):
           try:
             check_call(cmd)
           except Exception as exc:
-            print('*** AIM WFX export warning for {0}: {1}'.format(base, exc))
+            print('*** AIM export warning for {0}: {1}'.format(base, exc))
+          finally:
+            if (not do_wfx) and isfile(wfx_arg):
+              try:
+                remove(wfx_arg)
+              except OSError:
+                pass
 
   def auto(self):
     self.startup()

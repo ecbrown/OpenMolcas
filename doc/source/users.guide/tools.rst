@@ -27,11 +27,14 @@ AIM-WFX-3.0 / PGA-WFX-2.0 export scripts
    These scripts are provided in :file:`Tools/wfx_export/` and require
    Python 3 with the :program:`numpy` and :program:`h5py` modules.
 
-The script :file:`Tools/wfx_export/molcas_to_wfx.py` writes an AIM-WFX-3.0 /
+The script :file:`Tools/wfx_export/molcas_to_wfx.py` (together with
+:file:`Tools/wfx_export/molcas_aimh5.py`) writes an AIM-WFX-3.0 /
 PGA-WFX-2.0 file (see :kword:`WFXExport` in :program:`RASSI` and
-:numref:`UG:sec:rasscf_krgasscf`) from the HDF5 files of a calculation,
-checks an existing WFX file, or parses augmented ``<AIM ...>`` result blocks
-from an ``.out.wfx`` file via ``read_aim_results`` (or ``--read-aim FILE``). Its options are:
+:numref:`UG:sec:rasscf_krgasscf`) and/or a canonical 14-group AIM HDF5
+(``.aim.h5`` / ``.h5``, ``libver=V110``) container from the HDF5 files of a
+calculation, checks an existing WFX file, or parses augmented ``<AIM ...>``
+result blocks from an ``.out.wfx`` file via ``read_aim_results`` (or
+``--read-aim FILE``). Its options are:
 
 * ``--rassi-h5 FILE``: export from :file:`$Project.rassi.h5`. The optional
   ``--rasscf-h5 FILE`` and ``--mclr-h5 FILE`` give the orbitals and orbital
@@ -49,6 +52,14 @@ from an ``.out.wfx`` file via ``read_aim_results`` (or ``--read-aim FILE``). Its
 * ``--efield EX EY EZ``, ``--bfield BX BY BZ`` and
   ``--efg XX XY XZ YY YZ ZZ``: replace the field values written to the file
   (atomic units).
+* ``--rasscf-h5 FILE``: export standalone :file:`$Project.rasscf.h5`, or supply
+  ``MO_VECTORS``/``MO_ENERGIES`` alongside ``--rassi-h5``.
+* ``--aimh5 FILE``: also write (or convert to) a canonical 14-group AIM HDF5
+  container (:file:`$Project.aim.h5`), optionally combined with ``--molecule ID``
+  for ``#mol_id`` multi-molecule bundles.
+* ``--to-aimh5 FILE``: convert an existing ``.wfx`` file directly to ``--aimh5``.
+* ``--to-wfx FILE``: export an existing AIM HDF5 container (or ``--molecule ID``)
+  to ``-o FILE``.
 * ``--verify-wfx FILE``: only check the given WFX file.
 * ``--read-aim FILE``: parse augmented ``<AIM ...>`` result blocks from an ``.out.wfx`` file.
 * ``--json-out FILE``: also write the result of the export and of the check
