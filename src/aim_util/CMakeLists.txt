@@ -11,31 +11,38 @@
 
 find_package (Threads)
 
+# the released bundle, copied unchanged (see its PROVENANCE)
+set (aim_bundle_dir ${PROJECT_SOURCE_DIR}/External/libaim)
+
 set (aim_sources
-     ${CMAKE_CURRENT_SOURCE_DIR}/aim.c
+     ${aim_bundle_dir}/aim.c
      ${CMAKE_CURRENT_SOURCE_DIR}/aim_host_basins.c
      ${CMAKE_CURRENT_SOURCE_DIR}/aim_molcas_bridge.F90
 )
 
+# libaim's numbers depend on the floating-point model: no contraction, and under icx the precise one,
+# which aim.h asks for
 if (MSVC)
-  set_property (SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/aim.c ${CMAKE_CURRENT_SOURCE_DIR}/aim_host_basins.c
-                APPEND_STRING PROPERTY COMPILE_FLAGS " /std:c17")
+  set (aim_c_flags " /std:c17")
+elseif (CMAKE_C_COMPILER_ID STREQUAL "IntelLLVM")
+  set (aim_c_flags " -std=c17 -fp-model=precise -ffp-contract=off")
 else ()
-  set_property (SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/aim.c ${CMAKE_CURRENT_SOURCE_DIR}/aim_host_basins.c
-                APPEND_STRING PROPERTY COMPILE_FLAGS " -std=c17")
+  set (aim_c_flags " -std=c17 -ffp-contract=off")
 endif ()
+set_property (SOURCE ${aim_bundle_dir}/aim.c ${CMAKE_CURRENT_SOURCE_DIR}/aim_host_basins.c
+              APPEND_STRING PROPERTY COMPILE_FLAGS "${aim_c_flags}")
 
-set_property (SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/aim.c APPEND PROPERTY COMPILE_DEFINITIONS AIM_HAVE_SYSTEM_BLAS_LAPACK=1)
+set_property (SOURCE ${aim_bundle_dir}/aim.c APPEND PROPERTY COMPILE_DEFINITIONS AIM_HAVE_SYSTEM_BLAS_LAPACK=1)
 if (ADDRMODE EQUAL 64)
-  set_property (SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/aim.c APPEND PROPERTY COMPILE_DEFINITIONS AIM_BLAS_ILP64=1)
+  set_property (SOURCE ${aim_bundle_dir}/aim.c APPEND PROPERTY COMPILE_DEFINITIONS AIM_BLAS_ILP64=1)
 endif ()
 if (HDF5 AND HDF5_FOUND)
-  set_property (SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/aim.c APPEND PROPERTY COMPILE_DEFINITIONS AIM_HAVE_HDF5=1)
+  set_property (SOURCE ${aim_bundle_dir}/aim.c APPEND PROPERTY COMPILE_DEFINITIONS AIM_HAVE_HDF5=1)
 endif ()
 
 add_Molcas_library (aim_util STATIC ${aim_sources})
 add_dependencies (aim_util mods_obj)
-target_include_directories (aim_util PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${MAIN_MOD_DIR})
+target_include_directories (aim_util PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${aim_bundle_dir} ${MAIN_MOD_DIR})
 if (HDF5 AND HDF5_FOUND)
   target_include_directories (aim_util PRIVATE ${HDF5_INCLUDE_DIRS})
 endif ()

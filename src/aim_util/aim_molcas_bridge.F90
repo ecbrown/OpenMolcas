@@ -9,7 +9,7 @@
 ! LICENSE or in <http://www.gnu.org/licenses/>.                        *
 !***********************************************************************
 ! ISO_C_BINDING Bridge to the Amalgamated ISO C17 AIM Library
-! (src/aim_util/aim.c & aim.h, AIM-WFX-3.0).
+! (External/libaim/aim.c & aim.h, libaim 1.2.0, AIM-WFX-3.0).
 !
 ! NOTE: OpenMolcas compiles Fortran with 64-bit default integers (_I8_).
 ! Every C ABI call below uses explicit integer(c_int32_t),
@@ -20,7 +20,7 @@
 module aim_molcas_bridge
 
 use, intrinsic :: iso_c_binding, only: c_associated, c_char, c_double, c_int32_t, c_int64_t, &
-                                       c_null_char, c_null_ptr, c_ptr
+                                       c_null_char, c_null_ptr, c_ptr, c_sizeof
 use Definitions, only: wp, iwp, u6
 use stdalloc, only: mma_allocate, mma_deallocate
 
@@ -98,14 +98,21 @@ type, bind(C) :: aim_atom_result_c
   real(c_double)     :: G
   real(c_double)     :: K
   real(c_double)     :: L
-  real(c_double)     :: E_virial
-  real(c_double)     :: V_IQA
-  real(c_double)     :: E_IQA
+  real(c_double)     :: reserved_energy
+  real(c_double)     :: V_BIE
+  real(c_double)     :: E_BIE
   real(c_double)     :: dV_surf
   real(c_double)     :: lambda_loc
+  integer(c_int32_t) :: host_basin
 end type aim_atom_result_c
 
 interface
+  function c_aim_host_struct_size(which) bind(C, name='aim_host_struct_size') result(nbytes)
+    import :: c_int32_t, c_int64_t
+    integer(c_int32_t), value :: which
+    integer(c_int64_t) :: nbytes
+  end function c_aim_host_struct_size
+
   function c_aim_version_major() bind(C, name='aim_version_major') result(v)
     import :: c_int32_t
     integer(c_int32_t) :: v
@@ -195,13 +202,13 @@ interface
   end function c_aim_find_critical_points
 
   function c_aim_host_integrate_basins( &
-       ctx, wfn, atomic_Z, atom_xyz, n_theta, n_phi, n_rad, compute_iqa, sym_mode, unfold_full_orbit, &
+       ctx, wfn, atomic_Z, atom_xyz, n_theta, n_phi, n_rad, compute_bie, sym_mode, unfold_full_orbit, &
        atoms_out, n_unique_computed_out, delta_pair_out, summary_out, report_out9, n_unconverged_atoms_out) &
        bind(C, name='aim_host_integrate_basins') result(rc)
     import :: c_ptr, c_int32_t, c_double, aim_atom_result_c
     type(c_ptr), value :: ctx, wfn
     real(c_double), intent(in) :: atomic_Z(*), atom_xyz(*)
-    integer(c_int32_t), value :: n_theta, n_phi, n_rad, compute_iqa, sym_mode, unfold_full_orbit
+    integer(c_int32_t), value :: n_theta, n_phi, n_rad, compute_bie, sym_mode, unfold_full_orbit
     type(aim_atom_result_c), intent(out) :: atoms_out(*)
     integer(c_int32_t), intent(out) :: n_unique_computed_out
     type(c_ptr), value :: delta_pair_out
@@ -255,7 +262,7 @@ subroutine run_molcas_aim_in_memory( &
   real(kind=wp), intent(in)     :: p2_act_chem_c(*)
   character(len=*), intent(in), optional :: wfx_verify_path
 
-  integer(c_int32_t) :: nat_c, npr_c, nmo_c, nt_c, np_c, nr_c, sym_c, nthr_c
+  integer(c_int32_t) :: nat_c, npr_c, nmo_c, sym_c, nthr_c
   integer(c_int32_t) :: perm_rep_c, status_c, rc_c, n_uniq_c, max_cps_c, n_cps_c, euler_c
   integer(c_int32_t) :: counts_nbrc_c(4), n_inact_c, n_act_c, fmt_wfx_c, perm_wfx_c, st_wfx_c
   real(c_double)     :: ortho_err_c, summary_c(4), ortho_wfx_c, summary_wfx_c(4)
@@ -274,32 +281,27 @@ subroutine run_molcas_aim_in_memory( &
 
   character(len=256) :: env_buf, wfx_chk
   character(len=16)  :: aname, cp_lbl
-  integer(kind=iwp)  :: i, j, k, u, v, n4, istat_rd, itmp3(3), ithr, znum, slen
-  real(kind=wp)      :: ellip, mu_perp, max_dN_wfx, max_dEIQA_wfx
+  integer(kind=iwp)  :: i, j, k, u, v, n4, istat_rd, ithr, znum, slen
+  real(kind=wp)      :: ellip, mu_perp, max_dN_wfx, max_dEBIE_wfx
+  type(aim_cp_c)          :: cp_probe
+  type(aim_atom_result_c) :: atom_probe
 
   if ((n_atoms <= 0) .or. (n_prims <= 0) .or. (n_mo <= 0)) return
+
+  ! libaim writes into arrays of these two types: their sizes must be those of the C structures
+  if ((c_aim_host_struct_size(0_c_int32_t) /= int(c_sizeof(cp_probe), c_int64_t)) .or. &
+      (c_aim_host_struct_size(1_c_int32_t) /= int(c_sizeof(atom_probe), c_int64_t))) then
+    call WarningMessage(2, 'AIM: the Fortran types do not match aim_cp and aim_atom_result of libaim')
+    call Abend()
+  end if
 
   nat_c = int(n_atoms, c_int32_t)
   npr_c = int(n_prims, c_int32_t)
   nmo_c = int(n_mo, c_int32_t)
 
-  ! Grid & symmetry defaults (overridable via MOLCAS_AIM_GRID / MOLCAS_AIM_SYM / MOLCAS_AIM_THREADS)
-  nt_c   = 32_c_int32_t
-  np_c   = 32_c_int32_t
-  nr_c   = 48_c_int32_t
+  ! Symmetry & thread defaults (overridable via MOLCAS_AIM_SYM / MOLCAS_AIM_THREADS)
   sym_c  = AIM_SYM_MAXIMAL_C
   nthr_c = 4_c_int32_t
-
-  env_buf = ''
-  call get_environment_variable('MOLCAS_AIM_GRID', env_buf)
-  if (len_trim(env_buf) > 0) then
-    read(env_buf, *, iostat=istat_rd) itmp3(1), itmp3(2), itmp3(3)
-    if ((istat_rd == 0) .and. (itmp3(1) >= 4) .and. (itmp3(2) >= 4) .and. (itmp3(3) >= 8)) then
-      nt_c = int(itmp3(1), c_int32_t)
-      np_c = int(itmp3(2), c_int32_t)
-      nr_c = int(itmp3(3), c_int32_t)
-    end if
-  end if
 
   env_buf = ''
   call get_environment_variable('MOLCAS_AIM_SYM', env_buf)
@@ -434,26 +436,28 @@ subroutine run_molcas_aim_in_memory( &
     write(u6,'(1X,A)') ' AIM WARNING: Poincare-Hopf sum is not 1: critical points are missing'
   end if
 
-  ! 2. Zero-flux atomic basin & 3D punctured-Maxwell IQA integration
+  ! 2. Zero-flux atomic basin & 3D punctured-Maxwell BIE integration (the rules are adaptive)
   allocate(atoms_c(n_atoms), report_c(9, n_atoms))
   n_uniq_c = 0_c_int32_t
   summary_c(:) = 0.0_c_double
   rc_c = c_aim_host_integrate_basins( &
-    ctx_p, wfn_p, Z_c, xyz_c, nt_c, np_c, nr_c, 1_c_int32_t, sym_c, 1_c_int32_t, &
+    ctx_p, wfn_p, Z_c, xyz_c, 0_c_int32_t, 0_c_int32_t, 0_c_int32_t, 1_c_int32_t, sym_c, 1_c_int32_t, &
     atoms_c, n_uniq_c, c_null_ptr, summary_c, report_c, n_unconv_c)
 
   write(u6,*)
   write(u6,'(1X,A)') repeat('=', 108)
   write(u6,'(1X,A,I0,A,I0,A,I0,A,A,A,A)') &
-    ' OpenMolcas In-Memory AIM & 3D Punctured-Maxwell IQA (libaim v', &
+    ' OpenMolcas In-Memory AIM & 3D Punctured-Maxwell BIE (libaim v', &
     int(c_aim_version_major(), iwp), '.', int(c_aim_version_minor(), iwp), '.', &
     int(c_aim_version_patch(), iwp), ' | ', trim(module_tag), ' : ', trim(state_label)
   write(u6,'(1X,A)') repeat('=', 108)
-  write(u6,'(1X,A,I0,A,I0,A,ES10.3,A,A,A,I0,A,I0,A,3(I0,1X))') &
+  write(u6,'(1X,A,I0,A,I0,A,ES10.3,A,A,A,I0,A,I0)') &
     ' Primitives = ', n_prims, ' | MOs = ', n_mo, ' | max|C^T S C - I| = ', real(ortho_err_c, wp), &
     ' | Active 2-RDM = ', merge('YES', 'NO ', has_2rdm .and. (n_act > 0)), &
-    ' | Unique Basins = ', int(n_uniq_c, iwp), '/', n_atoms, &
-    ' | Grid = ', int(nt_c, iwp), int(np_c, iwp), int(nr_c, iwp)
+    ' | Unique Basins = ', int(n_uniq_c, iwp), '/', n_atoms
+  env_buf = ''
+  call get_environment_variable('MOLCAS_AIM_GRID', env_buf)
+  if (len_trim(env_buf) > 0) write(u6,'(1X,A)') 'MOLCAS_AIM_GRID is ignored: libaim chooses its own quadrature rules'
 
   if (n_cps_c > 0_c_int32_t) then
     write(u6,'(1X,A,I0,A,I0,A,I0,A,I0,A,I0)') &
@@ -480,15 +484,15 @@ subroutine run_molcas_aim_in_memory( &
 
   rc_basin_c = rc_c
   if (rc_c == AIM_ERR_UNSUPPORTED_C) then
-    call WarningMessage(1, 'AIM: IQA energies are not available')
-    write(u6,'(1X,A)') ' AIM WARNING: IQA not available (status -8): the data do not determine the pair density'
-    write(u6,'(1X,A)') ' (e.g. fractional occupations without an active 2-RDM). V_IQA and E_IQA are NaN.'
+    call WarningMessage(1, 'AIM: basin interaction energies are not available')
+    write(u6,'(1X,A)') ' AIM WARNING: BIE not available (status -8): the data do not determine the pair density'
+    write(u6,'(1X,A)') ' (e.g. fractional occupations without an active 2-RDM). V_BIE and E_BIE are NaN.'
   end if
 
   if ((rc_c == AIM_OK_C) .or. (rc_c == AIM_ERR_UNSUPPORTED_C)) then
     write(u6,'(1X,A)') repeat('-', 108)
     write(u6,'(1X,A)') &
-      ' Atom     Z        N(Omega)        Q(Omega)        G(Omega)       L(Omega)      V_IQA(Omega)    E_IQA(Omega)     |mu_perp|'
+      ' Atom     Z        N(Omega)        Q(Omega)        G(Omega)       L(Omega)      V_BIE(Omega)    E_BIE(Omega)     |mu_perp|'
     write(u6,'(1X,A)') repeat('-', 108)
     do i=1,n_atoms
       znum = max(0_iwp, min(54_iwp, atnums(i)))
@@ -498,14 +502,14 @@ subroutine run_molcas_aim_in_memory( &
         aname, real(atoms_c(i)%nuclear_charge, wp), &
         real(atoms_c(i)%N, wp), real(atoms_c(i)%q, wp), &
         real(atoms_c(i)%G, wp), real(atoms_c(i)%L, wp), &
-        real(atoms_c(i)%V_IQA, wp), real(atoms_c(i)%E_IQA, wp), mu_perp
+        real(atoms_c(i)%V_BIE, wp), real(atoms_c(i)%E_BIE, wp), mu_perp
     end do
     write(u6,'(1X,A)') repeat('-', 108)
     write(u6,'(1X,A,ES12.4,A,ES12.4,A,F18.10,A,ES12.4)') &
       ' Raw Closure: sum(N)-N_e = ', real(summary_c(1), wp), &
       ' | max|L| = ', real(summary_c(4), wp), &
-      ' | sum(E_IQA) = ', real(summary_c(3), wp), &
-      ' | sum(E_IQA)-E_ref = ', real(summary_c(3), wp) - ref_energy
+      ' | sum(E_BIE) = ', real(summary_c(3), wp), &
+      ' | sum(E_BIE)-E_ref = ', real(summary_c(3), wp) - ref_energy
 
     ! atomic populations for the verification checkfile
     call mma_allocate(pop_n, n_atoms, Label='aim_popn')
@@ -556,7 +560,7 @@ subroutine run_molcas_aim_in_memory( &
         allocate(atoms_wfx_c(n_atoms), report_wfx_c(9, n_atoms))
         summary_wfx_c(:) = 0.0_c_double
         rc_c = c_aim_host_integrate_basins( &
-          ctx_p, wfn_wfx_p, Z_c, xyz_c, nt_c, np_c, nr_c, 1_c_int32_t, sym_c, 1_c_int32_t, &
+          ctx_p, wfn_wfx_p, Z_c, xyz_c, 0_c_int32_t, 0_c_int32_t, 0_c_int32_t, 1_c_int32_t, sym_c, 1_c_int32_t, &
           atoms_wfx_c, n_uniq_c, c_null_ptr, summary_wfx_c, report_wfx_c, n_unconv_wfx_c)
         if ((rc_c /= AIM_OK_C) .and. (rc_c /= AIM_ERR_UNSUPPORTED_C)) then
           write(u6,'(1X,A,I0)') ' AIM WARNING: basin integration of the WFX re-read failed, status ', int(rc_c, iwp)
@@ -564,19 +568,19 @@ subroutine run_molcas_aim_in_memory( &
           if (n_unconv_wfx_c > 0_c_int32_t) write(u6,'(1X,A,I0,A)') ' AIM WARNING: ', &
             int(n_unconv_wfx_c, iwp), ' atomic basins of the WFX re-read did NOT converge'
           max_dN_wfx = 0.0_wp
-          max_dEIQA_wfx = 0.0_wp
+          max_dEBIE_wfx = 0.0_wp
           do i=1,n_atoms
             max_dN_wfx = max(max_dN_wfx, abs(real(atoms_c(i)%N - atoms_wfx_c(i)%N, wp)))
-            max_dEIQA_wfx = max(max_dEIQA_wfx, abs(real(atoms_c(i)%E_IQA - atoms_wfx_c(i)%E_IQA, wp)))
+            max_dEBIE_wfx = max(max_dEBIE_wfx, abs(real(atoms_c(i)%E_BIE - atoms_wfx_c(i)%E_BIE, wp)))
           end do
           if ((rc_c == AIM_OK_C) .and. (rc_basin_c == AIM_OK_C)) then
             write(u6,'(1X,A,ES12.4,A,ES12.4,A,A)') &
               ' In-Memory vs WFX-3.0 Parity: max|dN| = ', max_dN_wfx, &
-              ' | max|dE_IQA| = ', max_dEIQA_wfx, ' | file = ', trim(wfx_chk)
+              ' | max|dE_BIE| = ', max_dEBIE_wfx, ' | file = ', trim(wfx_chk)
           else
             write(u6,'(1X,A,ES12.4,A,I0,A,I0,A,A)') &
               ' In-Memory vs WFX-3.0 Parity: max|dN| = ', max_dN_wfx, &
-              ' | dE_IQA not available, status in memory ', int(rc_basin_c, iwp), &
+              ' | dE_BIE not available, status in memory ', int(rc_basin_c, iwp), &
               ', file ', int(rc_c, iwp), ' | file = ', trim(wfx_chk)
           end if
         end if

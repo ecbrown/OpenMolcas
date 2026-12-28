@@ -140,7 +140,7 @@ endif ()
 # External projects
 option (AIM_WFX    "Enable AIM-WFX-3.0 / PGA-WFX-2.0 wavefunction export"                                   ON)
 option (AIM_H5     "Enable canonical AIM HDF5 (.aim.h5 / .h5, libver V110) wavefunction export"                  ON)
-option (AIM_DIRECT "Build optional in-memory libaim 0.0.1 C17 bridge (src/aim_util)"                          OFF)
+option (AIM_DIRECT "Build optional in-memory libaim 1.2.0 C17 bridge (src/aim_util)"                          OFF)
 option (DMRG     "Activate QCMaquis DMRG driver and library."                                                 OFF)
 option (EFPLIB   "Enable EFPLib library for effective fragment potentials (requires External/efp submodule)." OFF)
 option (GA_BUILD "Build Global Arrays."                                                                       OFF)
