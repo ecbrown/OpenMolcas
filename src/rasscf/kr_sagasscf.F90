@@ -1956,21 +1956,22 @@ end subroutine semicanonicalize_subspaces_kr
 
 subroutine build_cp_hessian_kr(mk, nsp, ncore_sp, nact_sp, act_off, ndet, dets, nact_el, &
                                nRoots, iRoot_idx, weights, PotNuc_in, h2c_ref, eri_mo, Jz_ref, &
-                               is_ku, nPairs, pair_pq, nRot, U_sp, M_cp)
+                               is_ku, nPairs, pair_pq, nRot, U_sp, M_cp, g_fd)
   integer(kind=iwp), intent(in) :: mk, nsp, ncore_sp, nact_sp, act_off, ndet, dets(ndet), nact_el, nRoots
   integer(kind=iwp), intent(in) :: iRoot_idx(nRoots), nPairs, pair_pq(2, nPairs), nRot
   logical(kind=iwp), intent(in) :: is_ku
   real(kind=wp), intent(in) :: weights(nRoots), PotNuc_in, eri_mo(mk, mk, mk, mk)
   complex(kind=wp), intent(in) :: h2c_ref(nsp, nsp), Jz_ref(nsp, nsp), U_sp(nsp, nsp)
-  real(kind=wp), intent(out) :: M_cp(nRot, nRot)
+  real(kind=wp), intent(out) :: M_cp(nRot, nRot), g_fd(nRot) ! g_fd: central differences of the energy
 
   real(kind=wp), parameter :: eps_fd = 1.0e-6_wp
   complex(kind=wp), allocatable :: U_disp(:,:), ci_tmp(:,:), H_tmp(:,:), Fc_tmp(:,:), Ft_tmp(:,:), W_tmp(:,:)
   real(kind=wp), allocatable :: ene_tmp(:), gp(:), gm(:)
-  real(kind=wp) :: esa_tmp
+  real(kind=wp) :: esa_tmp, esa_plus
   integer(kind=iwp) :: nu
 
   M_cp(:,:) = Zero
+  g_fd(:) = Zero
   if (nRot <= 0) return
 
   call mma_allocate(U_disp, nsp, nsp, Label='kr_Uds')
@@ -1989,6 +1990,7 @@ subroutine build_cp_hessian_kr(mk, nsp, ncore_sp, nact_sp, act_off, ndet, dets, 
                                  nRoots, iRoot_idx, weights, PotNuc_in, h2c_ref, eri_mo, U_disp, .false., Jz_ref, &
                                  esa_tmp, ene_tmp, ci_tmp, H_tmp, Fc_tmp, Ft_tmp, W_tmp)
     call pack_grad_vec_kr(nsp, is_ku, nPairs, pair_pq, nRot, W_tmp, gp)
+    esa_plus = esa_tmp
 
     call apply_single_coord_rot_kr(nsp, is_ku, nPairs, pair_pq, nu, -eps_fd, U_sp, U_disp)
     call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, ndet, dets, nact_el, &
@@ -1997,6 +1999,7 @@ subroutine build_cp_hessian_kr(mk, nsp, ncore_sp, nact_sp, act_off, ndet, dets, 
     call pack_grad_vec_kr(nsp, is_ku, nPairs, pair_pq, nRot, W_tmp, gm)
 
     M_cp(:, nu) = (gp(:) - gm(:)) / (Two * eps_fd)
+    g_fd(nu) = (esa_plus - esa_tmp) / (Two * eps_fd)
   end do
 
   ! Symmetrize exact Conservative Hessian d^2 E_SA / (dx_mu dx_nu)
@@ -2525,6 +2528,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   real(kind=wp) :: thrE, thrRot, thrGrad, so_scale, bfield(3), efield(3), efg(6), g_elec
   real(kind=wp) :: pwr, pro_ab, sum_ab, ncon, crad, wang, weight, f1, f2, err_ovlp, err_mo_ov, err_oneham
   real(kind=wp) :: E_sa, E_prev, E_trial, dE_orb, gmax_orb, gnorm_orb, ys, yy, step_len, dg0
+  real(kind=wp) :: e_rise ! largest rise of E_SA between accepted steps without state following
   real(kind=wp) :: smin_cp, smax_cp, rcond_cp, tr_err, krm_err, T1_kin, virial1, net_chg, tot_nuc_chg
   real(kind=wp) :: P_sph(28, -6:6, 0:6), exps_sh(256), cffs_sh(256), srad_sh(256, 256), tmp_ints(3)
   integer(kind=iwp) :: idx_sh(256)
@@ -2603,6 +2607,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   do_wfx = .false.
   do_aim = .false.
   n_lbfgs = 0
+  e_rise = Zero
   n_nr = 0
   orb_conv = .true.
   seen_ciro = .false.
@@ -2870,6 +2875,12 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
         cum_max(ngas) = min(nact_el, 2*(i + j))
       end if
       if (k > 0) then
+        ! RAS3 holds at most nelec3 electrons: the spaces before it hold at least the rest, with or without RAS2
+        if (ngas > 0) then
+          cum_min(ngas) = max(cum_min(ngas), nact_el - nelec3)
+        else if (nelec3 < nact_el) then
+          call kr_input_error('NACTel', 'RAS3 is the only active space, so it cannot be limited to fewer than the active electrons')
+        end if
         ngas = ngas + 1
         gas_pairs(ngas) = k
         cum_min(ngas) = nact_el
@@ -4016,6 +4027,13 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
                                      nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_trial, &
                                      .false., Jz_ref, &
                                      E_trial, root_ene_trial, ci_trial, H_ci, F_core_sp, F_tot_sp, W_sa)
+        ! a step that raises E_SA beyond its numerical noise is not taken: the trust-region phase goes on
+        if (E_trial > E_prev + 1.0e2_wp * epsilon(One) * max(One, abs(E_prev))) then
+          call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
+                                       nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_sp, &
+                                       .false., Jz_ref, E_sa, root_ene, ci_vecs, H_ci, F_core_sp, F_tot_sp, W_sa)
+          exit
+        end if
       end if
 
       ! The averaged roots are taken by their position (CIROot), as in RASSCF, unless the roots at these
@@ -4023,6 +4041,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
       ! averaged multiplet crosses another root): the averaged states are then followed (largest
       ! overlaps), so that the multiplet stays averaged as a whole. In the second-order phase the
       ! averaged states are always followed.
+      flip = .false.
       if (kr_split_degenerate(nDet, nRoots, iRoot_idx(1:nRoots), root_ene_trial)) then
         call kr_follow_at_trial_kr()
         if (flip) hist_len = 0
@@ -4035,6 +4054,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
       gmax_orb = maxval(abs(g_sa(1:nRot)))
       gnorm_orb = sqrt(sum(g_sa(1:nRot)**2))
       dE_orb = E_sa - E_prev
+      if (.not. flip) e_rise = max(e_rise, dE_orb)
 
       ! Store L-BFGS secant pair
       g_trial(:) = g_sa(:) - g_prev(:)
@@ -4168,6 +4188,7 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
         call kr_follow_at_trial_kr()
         U_sp(:,:) = U_trial(:,:)
         dE_orb = E_trial - E_sa
+        if (.not. flip) e_rise = max(e_rise, dE_orb)
         E_sa = E_trial
         root_ene(:) = root_ene_trial(:)
         ci_vecs(:,:) = ci_trial(:,:)
@@ -4270,8 +4291,13 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
     write(u6,'(1X,A,F18.10,A,ES11.3,A,ES11.3)') ' CI-only KR/KU-SA-GASSCF (orbitals not optimized): E_SA = ', E_sa, &
       ' Ha | max|g_SA| = ', gmax_orb, ' | ||U^+U-I||_max = ', tr_err
   else if (orb_conv) then
-    write(u6,'(1X,A,F18.10,A,ES11.3,A,ES11.3)') ' Converged KR/KU-SA-GASSCF: E_SA = ', E_sa, &
-      ' Ha | max|g_SA| = ', gmax_orb, ' | ||U^+U-I||_max = ', tr_err
+    if (n_neg > 0) then
+      write(u6,'(1X,A,F18.10,A,ES11.3,A,ES11.3)') ' Converged KR/KU-SA-GASSCF to a saddle point, not a minimum: E_SA = ', &
+        E_sa, ' Ha | max|g_SA| = ', gmax_orb, ' | ||U^+U-I||_max = ', tr_err
+    else
+      write(u6,'(1X,A,F18.10,A,ES11.3,A,ES11.3)') ' Converged KR/KU-SA-GASSCF: E_SA = ', E_sa, &
+        ' Ha | max|g_SA| = ', gmax_orb, ' | ||U^+U-I||_max = ', tr_err
+    end if
   else
     iReturn = _RC_NOT_CONVERGED_
     call StatusLine('RASSCF: ','KR-SA-GASSCF not converged')
@@ -4286,6 +4312,8 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   if (.not. is_ku) write(u6,'(1X,A,ES11.3)') ' Exact Kramers pairing residual max||psi_{2p} - T psi_{2p-1}|| = ', krm_err
   if (nRot > 0) write(u6,'(1X,A,ES11.3,A,I0,A,I0,A)') ' Orbital gradient 2-norm = ', gnorm_orb, ' | iterations: ', n_lbfgs, &
     ' L-BFGS, ', n_nr, ' trust-region Newton'
+  if (n_lbfgs + n_nr > 0) write(u6,'(1X,A,ES11.3)') &
+    ' Largest rise of E_SA between accepted steps (without state following) = ', e_rise
   if (need_hess) then
     write(u6,'(1X,A,ES11.3,A,I0)') ' Exact Hessian at the final point: lowest eigenvalue = ', hmin_final, &
       ', negative eigenvalues (< -1e-6) = ', n_neg
@@ -4337,18 +4365,23 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
   end if
 
   ! Test check only (environment variable MOLCAS_KRGAS_HESSCHECK set): compare the exact Hessian with
-  ! central finite differences of the analytic gradient. Not used by the optimization.
+  ! central finite differences of the analytic gradient, and the gradient with central finite
+  ! differences of the energy. Not used by the optimization.
   env_val = ''
   call get_environment_variable('MOLCAS_KRGAS_HESSCHECK', env_val)
   if (need_hess .and. (len_trim(env_val) > 0)) then
     call mma_allocate(dx_nr, nRot, nRot, Label='kr_Hfd')
     call build_cp_hessian_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
                              nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, Jz_ref, &
-                             is_ku, nPairs, pair_pq, nRot, U_sp, dx_nr)
+                             is_ku, nPairs, pair_pq, nRot, U_sp, dx_nr, g_trial)
     f1 = maxval(abs(dx_nr(:,:) - M_cp(:,:)))
     write(u6,'(1X,A,ES11.3,A,ES11.3)') ' Hessian test check: max|H(exact) - H(finite differences)| = ', f1, &
       ' | max|H| = ', maxval(abs(M_cp(:,:)))
     call Add_Info('KRGAS_HESS_FDERR', [f1], 1, 6)
+    f2 = maxval(abs(g_sa(1:nRot) - g_trial(1:nRot)))
+    write(u6,'(1X,A,ES11.3,A,ES11.3)') ' Gradient test check: max|g(analytic) - g(finite differences of E)| = ', f2, &
+      ' | max|g| = ', maxval(abs(g_sa(1:nRot)))
+    call Add_Info('KRGAS_GRAD_FDERR', [f2], 1, 6)
     call mma_deallocate(dx_nr)
   end if
 

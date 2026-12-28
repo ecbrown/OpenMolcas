@@ -3559,7 +3559,15 @@ polarization, for instance), it decreases both ways: a lower solution of
 broken symmetry exists, and it is not sought. A small odd part points to an
 approximate symmetry (for example spin polarization with weak spin-orbit
 coupling); otherwise a lower stationary point of the same symmetry may exist,
-which other starting orbitals may reach. With :kword:`KRCVs`, core-excited
+which other starting orbitals may reach. The result depends on the starting
+orbitals, and a saddle point is not the solution of lowest energy: for H2O
+(STO-3G, GAS spaces of 2, 2 and 1 orbitals, KRSO = NONE) the optimization
+from the SCF orbitals stops 0.018 hartree above a point that the standard
+:program:`RASSCF` procedure reaches from the same orbitals. No keyword makes
+the program follow a mode it left out, so start again from another set of
+orbitals that breaks the symmetry along it, for example those of a standard
+:program:`RASSCF` calculation run before in the same job, which
+KR-SA-GASSCF reads from the RunFile. With :kword:`KRCVs`, core-excited
 states are saddle points of the averaged energy. The HDF5 file has the
 attributes ``ORB_GRAD_NORM``, ``ORB_CONVERGED``, ``HESSIAN_LOWEST_EIG`` and
 ``HESSIAN_N_NEGATIVE``. A warning also says when, at the final point, an
@@ -3568,7 +3576,11 @@ averaged root and a root that is not averaged are degenerate (within
 the result depends on which of the degenerate roots are averaged.
 
 A converged calculation has the line ``Converged KR/KU-SA-GASSCF`` in the
-output. Otherwise the module prints ``No convergence after n iterations``,
+output; at a saddle point the line reads ``Converged KR/KU-SA-GASSCF to a
+saddle point, not a minimum``, and the test-suite label ``KRGAS_HESS_NNEG``
+and the HDF5 attribute ``HESSIAN_N_NEGATIVE`` give the number of negative
+eigenvalues of the Hessian. Otherwise the module prints
+``No convergence after n iterations``,
 with the numbers of L-BFGS and trust-region Newton iterations and the gradient
 compared with the threshold, a warning, and the line ``Not converged
 KR/KU-SA-GASSCF``. As in a standard
