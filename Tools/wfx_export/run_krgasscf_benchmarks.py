@@ -2,7 +2,7 @@
 """
 run_krgasscf_benchmarks.py — Canonical 2c Quaternion KR/KU-SA-GASSCF + Z-Vector + Spinor AIM-WFX-3.0 / PGA-WFX-2.0 Suite
 
-Runs live OpenMolcas (`build_ecbrown/pymolcas`) benchmarks across all 4 canonical families:
+Runs live OpenMolcas (`$MOLCAS/pymolcas`, default `build/pymolcas`) benchmarks across all 4 canonical families:
   1. LiH (R = 3.015 Bohr, STO-3G & cc-pVDZ, 1 core + 5 active pairs, 2e, 14 spinor roots):
      - Exact SO=0 variational KR-SA-CASSCF parity vs spin-free OpenMolcas SA-CASSCF (5S & 3T)
      - 14-root 2c-AMFI, 2c-BP1e, 2c-DKH2-AMFI, and 2c-X2C-AMFI

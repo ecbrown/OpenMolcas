@@ -287,11 +287,8 @@ The most important environment variables, used in |molcas|:
     will assign 256MB for the working arrays.
     It is also possible to use Gb (Tb) to specify memory in Gb or Tb.
 
-  * MOLCAS_MEM is undefined --- The default amount of memory will be
-    allocated for the work arrays. This is the value of ``DEFMOLCASMEM`` in
-    the file :file:`molcas.rte`, which is set when |molcas| is configured
-    (CMake variable ``DEFMOLCASMEM``, by default 2048 MB on 64-bit systems,
-    or three quarters of the memory of the build host if that is less).
+  * MOLCAS_MEM is undefined --- The default amount of memory (1024MB),
+    will be allocated for the work arrays.
   * MOLCAS_MEM is defined but nonzero --- This amount of memory
     will be allocated.
 
@@ -852,12 +849,7 @@ The complete list of |molcas|-related environment variables:
 :variable:`MOLCAS_WORKDIR`
   A parent directory for all scratch areas. It can be set to an
   absolute PATH (recommended), to a relative PATH, or to a special value PWD
-  (to use current directory for scratch files).
-  In this working tree, if neither :variable:`WorkDir` nor
-  :variable:`MOLCAS_WORKDIR` is set, the driver uses
-  :file:`/run/media/ecbrown/ssd2t2/ecbrown/scratch/openmolcas` if that
-  directory exists, and otherwise :variable:`TMPDIR` (default :file:`/tmp`),
-  and sets :variable:`MOLCAS_WORKDIR` to the directory used.
+  (to use current directory for scratch files)
 
   .. xmldoc:: <KEYWORD MODULE="ENVIRONMENT" NAME="MOLCAS_WORKDIR" APPEAR="Top WORKDIR" KIND="CHOICE" LIST="?DIR" LEVEL="BASIC">
               %%Keyword: MOLCAS_WORKDIR <basic>
