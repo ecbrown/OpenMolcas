@@ -67,6 +67,8 @@ type(type_DW), target :: DWSCF, DWSolv
 
 public :: DWSCF_final, DWSCF_init, DWSol_der, DWSol_DWRO, DWSol_final, DWSol_fixed, DWSol_init, DWSol_pos, DWSol_root, DWSol_wgt, &
           DWSolv, W_SOLV
+! used by unit_tests/dwsol
+public :: DWSCF, DWSol_dfunc, DWSol_func, nRoots
 
 contains
 
