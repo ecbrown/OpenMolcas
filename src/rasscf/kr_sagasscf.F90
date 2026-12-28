@@ -1323,7 +1323,8 @@ subroutine build_gas_hci_kr(ndet, dets, nact_sp, nact_el, E_core, h_eff, eri_act
             if (Idet > 0) then
               ! Step 1: a_q |bits> -> phase (-1)^{#(occupied < q)}
               ! Wait: a^+_p a^+_r a_s a_q |bits>:
-              ! First apply a^+_r a_s to |bits> -> ph_rs = fermi_phase_single_kr(bits, r, s), giving bits_mid = ibset(ibclr(bits, s-1), r-1)
+              ! First apply a^+_r a_s to |bits> -> ph_rs = fermi_phase_single_kr(bits, r, s),
+              ! giving bits_mid = ibset(ibclr(bits, s-1), r-1)
               ! Because p /= r and q /= s and r /= q (r was vir, q was occ):
               ! a^+_p a^+_r a_s a_q = a^+_p (a^+_r a_s) a_q? Check sign!
               ! a^+_r a_s a_q = -a^+_r a_q a_s = -( -a_q a^+_r ) a_s = +a_q (a^+_r a_s) (since r /= q)!!
@@ -3621,13 +3622,16 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
         ! B^{BP1e}_{k, ij} = 1/(2 c^2) sum_A Z_A eps_{klm} < d_l chi_i | 1/|r - R_A| | d_m chi_j >
         do a=1,nNuc
           bp1e_prim(i, j, 1) = bp1e_prim(i, j, 1) + (Half / (C_LIGHT_CODATA**2)) * charges(a) * ( &
-            vnuc_grad_pair_kr(2_iwp, 3_iwp, lx, ly, lz, coords(:,cid), prim_exp(i), p, q, l, coords(:,k), prim_exp(j), coords(:,a)) &
+            vnuc_grad_pair_kr(2_iwp, 3_iwp, lx, ly, lz, coords(:,cid), prim_exp(i), p, q, l, coords(:,k), prim_exp(j), &
+                              coords(:,a)) &
           - vnuc_grad_pair_kr(3_iwp, 2_iwp, lx, ly, lz, coords(:,cid), prim_exp(i), p, q, l, coords(:,k), prim_exp(j), coords(:,a)))
           bp1e_prim(i, j, 2) = bp1e_prim(i, j, 2) + (Half / (C_LIGHT_CODATA**2)) * charges(a) * ( &
-            vnuc_grad_pair_kr(3_iwp, 1_iwp, lx, ly, lz, coords(:,cid), prim_exp(i), p, q, l, coords(:,k), prim_exp(j), coords(:,a)) &
+            vnuc_grad_pair_kr(3_iwp, 1_iwp, lx, ly, lz, coords(:,cid), prim_exp(i), p, q, l, coords(:,k), prim_exp(j), &
+                              coords(:,a)) &
           - vnuc_grad_pair_kr(1_iwp, 3_iwp, lx, ly, lz, coords(:,cid), prim_exp(i), p, q, l, coords(:,k), prim_exp(j), coords(:,a)))
           bp1e_prim(i, j, 3) = bp1e_prim(i, j, 3) + (Half / (C_LIGHT_CODATA**2)) * charges(a) * ( &
-            vnuc_grad_pair_kr(1_iwp, 2_iwp, lx, ly, lz, coords(:,cid), prim_exp(i), p, q, l, coords(:,k), prim_exp(j), coords(:,a)) &
+            vnuc_grad_pair_kr(1_iwp, 2_iwp, lx, ly, lz, coords(:,cid), prim_exp(i), p, q, l, coords(:,k), prim_exp(j), &
+                              coords(:,a)) &
           - vnuc_grad_pair_kr(2_iwp, 1_iwp, lx, ly, lz, coords(:,cid), prim_exp(i), p, q, l, coords(:,k), prim_exp(j), coords(:,a)))
         end do
         bp1e_prim(j, i, :) = -bp1e_prim(i, j, :)
@@ -3989,7 +3993,8 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
         U_trial(:,:) = mm_kr(U_sp, expK)
         if (.not. is_ku) call enforce_kramers_pairs_kr(nsp, U_trial)
         call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
-                                     nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_trial, .false., Jz_ref, &
+                                     nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_trial, &
+                                     .false., Jz_ref, &
                                      E_trial, root_ene_trial, ci_trial, H_ci, F_core_sp, F_tot_sp, W_sa)
         if (E_trial <= E_prev + 1.0e-4_wp * step_len * dg0 + 1.0e-14_wp) then
           ls_ok = .true.
@@ -4008,7 +4013,8 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
         U_trial(:,:) = mm_kr(U_sp, expK)
         if (.not. is_ku) call enforce_kramers_pairs_kr(nsp, U_trial)
         call evaluate_krgas_state_kr(mk, nsp, ncore_sp, nact_sp, act_off, nDet, det_bits, nact_el, &
-                                     nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_trial, .false., Jz_ref, &
+                                     nRoots, iRoot_idx(1:nRoots), weights(1:nRoots), PotNuc, h2c_ref, eri_mo, U_trial, &
+                                     .false., Jz_ref, &
                                      E_trial, root_ene_trial, ci_trial, H_ci, F_core_sp, F_tot_sp, W_sa)
       end if
 
@@ -5258,7 +5264,8 @@ contains
         call kr_energy_at_step_kr(em)
         write(u6,'(6X,I4,1X,ES12.4,4(3X,F11.6),2(2X,ES12.4),4X,3A,2(A,I0),A,F6.3,A)') imode, hev(imode), pr(1:4), &
           ep - em, ep + em - Two * E_sa, &
-          trim(kr_space_name(space_id_p(pair_pq(1, ipbest)), ngas)), '-', trim(kr_space_name(space_id_p(pair_pq(2, ipbest)), ngas)), &
+          trim(kr_space_name(space_id_p(pair_pq(1, ipbest)), ngas)), '-', &
+          trim(kr_space_name(space_id_p(pair_pq(2, ipbest)), ngas)), &
           ' (', pair_pq(1, ipbest), ',', pair_pq(2, ipbest), ': ', wbest, ')'
       end do
       ! back to the evaluation at U_sp
