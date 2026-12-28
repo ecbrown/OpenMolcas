@@ -116,7 +116,8 @@ def _extract_top_tags(text: str) -> List[Tuple[str, str]]:
     blocks: List[Tuple[str, str]] = []
     pos = 0
     n = len(text)
-    tag_re = re.compile(r"<([^<>/\n]+)>")
+    # a slash opens a closing tag, but may stand inside a name: <Virial Ratio (-V/T)>
+    tag_re = re.compile(r"<([^<>/\n][^<>\n]*)>")
     while pos < n:
         m = tag_re.search(text, pos)
         if not m:
@@ -330,7 +331,7 @@ def write_aimh5_from_wfx(
     n_beta = int(block_map["Number of Beta Electrons"].strip()) if "Number of Beta Electrons" in block_map else 0
     mult = int(block_map["Electronic Spin Multiplicity"].strip()) if "Electronic Spin Multiplicity" in block_map else 1
     e_tot = float(block_map["Energy = T + Vne + Vee + Vnn"].strip()) if "Energy = T + Vne + Vee + Vnn" in block_map else None
-    virial = float(block_map["Virial Ratio (-V/T)"].strip()) if "Virial Ratio (-V/T)" in block_map else 2.0
+    virial = float(block_map["Virial Ratio (-V/T)"].strip()) if "Virial Ratio (-V/T)" in block_map else None
 
     nuc_charges = _parse_wfx_floats(block_map["Nuclear Charges"])
     if "Atomic Numbers" in block_map:
@@ -457,7 +458,8 @@ def write_aimh5_from_wfx(
         g_sys.create_dataset("n_perturbations", data=np.int32(n_pert))
         if e_tot is not None:
             g_sys.create_dataset("energy_hartree", data=np.float64(e_tot))
-        g_sys.create_dataset("virial_ratio", data=np.float64(virial))
+        if virial is not None:
+            g_sys.create_dataset("virial_ratio", data=np.float64(virial))
         g_sys.create_dataset("is_four_component", data=np.int32(1 if is_4c else 0))
         g_sys.create_dataset("is_spinor", data=np.int32(1 if is_spinor else 0))
         g_sys.create_dataset("is_spin_free", data=np.int32(0 if is_spinor else 1))
