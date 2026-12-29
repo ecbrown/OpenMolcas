@@ -22,6 +22,7 @@ module aim_molcas_bridge
 use, intrinsic :: iso_c_binding, only: c_associated, c_char, c_double, c_int32_t, c_int64_t, &
                                        c_null_char, c_null_ptr, c_ptr, c_sizeof
 use Definitions, only: wp, iwp, u6
+use Isotopes, only: MaxAtomNum, PTab
 use stdalloc, only: mma_allocate, mma_deallocate
 
 implicit none
@@ -33,6 +34,9 @@ public :: run_molcas_aim_in_memory
 
 integer(c_int32_t), parameter :: AIM_OK_C              = 0_c_int32_t
 integer(c_int32_t), parameter :: AIM_ERR_UNSUPPORTED_C = -8_c_int32_t
+integer(c_int32_t), parameter :: AIM_HOST_REFUSED_C    = -101_c_int32_t ! aim_host_basins.c
+integer(c_int32_t), parameter :: AIM_HOST_NO_SHELL_C   = -102_c_int32_t ! aim_host_basins.c
+integer(c_int32_t), parameter :: AIM_HOST_NOT_ZERO_FLUX_C = -103_c_int32_t ! aim_host_basins.c
 integer(c_int32_t), parameter :: AIM_EXEC_SERIAL_C     = 0_c_int32_t
 integer(c_int32_t), parameter :: AIM_EXEC_OPENMP_C     = 1_c_int32_t
 integer(c_int32_t), parameter :: AIM_SYM_C1_C          = 0_c_int32_t
@@ -203,9 +207,11 @@ interface
 
   function c_aim_host_integrate_basins( &
        ctx, wfn, atomic_Z, atom_xyz, n_theta, n_phi, n_rad, compute_bie, sym_mode, unfold_full_orbit, &
-       atoms_out, n_unique_computed_out, delta_pair_out, summary_out, report_out9, n_unconverged_atoms_out) &
+       atoms_out, n_unique_computed_out, delta_pair_out, summary_out, report_out9, n_unconverged_atoms_out, &
+       atomic_number, core_replaced, n_edf, edf_atom, edf_type, edf_exp, edf_coeff, n_cps, cps, nucleus_gap_out, max_extra, &
+       extra_out, n_extra_out, shell_toward_out, shell_depth_out, shell_apart_out, checks_only) &
        bind(C, name='aim_host_integrate_basins') result(rc)
-    import :: c_ptr, c_int32_t, c_double, aim_atom_result_c
+    import :: c_ptr, c_int32_t, c_double, aim_atom_result_c, aim_cp_c
     type(c_ptr), value :: ctx, wfn
     real(c_double), intent(in) :: atomic_Z(*), atom_xyz(*)
     integer(c_int32_t), value :: n_theta, n_phi, n_rad, compute_bie, sym_mode, unfold_full_orbit
@@ -214,11 +220,35 @@ interface
     type(c_ptr), value :: delta_pair_out
     real(c_double), intent(out) :: summary_out(4), report_out9(9, *)
     integer(c_int32_t), intent(out) :: n_unconverged_atoms_out
+    integer(c_int32_t), intent(in) :: atomic_number(*), core_replaced(*)
+    integer(c_int32_t), value :: n_edf
+    integer(c_int32_t), intent(in) :: edf_atom(*), edf_type(*)
+    real(c_double), intent(in) :: edf_exp(*), edf_coeff(*)
+    integer(c_int32_t), value :: n_cps
+    type(aim_cp_c), intent(in) :: cps(*)
+    real(c_double), intent(out) :: nucleus_gap_out(4, *)
+    integer(c_int32_t), value :: max_extra
+    real(c_double), intent(out) :: extra_out(4, *)
+    integer(c_int32_t), intent(out) :: n_extra_out, shell_toward_out(*)
+    real(c_double), intent(out) :: shell_depth_out(*)
+    integer(c_int32_t), intent(out) :: shell_apart_out(*)
+    integer(c_int32_t), value :: checks_only
     integer(c_int32_t) :: rc
   end function c_aim_host_integrate_basins
 end interface
 
 contains
+
+! the symbol of atomic number z; the table above ends at Xe
+pure function aim_symbol(z) result(sym)
+  integer(kind=iwp), intent(in) :: z
+  character(len=2)              :: sym
+  if (z <= 54_iwp) then
+    sym = ELEM_SYM_BRIDGE(max(0_iwp, z))
+  else
+    sym = adjustl(PTab(min(z, int(MaxAtomNum, iwp))))
+  end if
+end function aim_symbol
 
 pure function aim_keith_type_from_lxyz(lx, ly, lz) result(tcode)
   integer(kind=iwp), intent(in) :: lx, ly, lz
@@ -268,20 +298,26 @@ subroutine run_molcas_aim_in_memory( &
   real(c_double)     :: ortho_err_c, summary_c(4), ortho_wfx_c, summary_wfx_c(4)
   type(c_ptr)        :: ctx_p, wfn_p, wfn_wfx_p
 
-  integer(c_int32_t), allocatable :: p_ctr0_c(:), p_typ_c(:), p_lxyz_c(:), in_idx0_c(:), act_idx0_c(:)
+  integer(c_int32_t), allocatable :: p_ctr0_c(:), p_typ_c(:), p_lxyz_c(:), in_idx0_c(:), act_idx0_c(:), atnum_c(:), repl_c(:)
+  integer(c_int32_t), allocatable :: toward_c(:), apart_c(:)
+  integer(c_int32_t) :: no_edf_i(1) ! OpenMolcas puts no core density back
+  real(c_double)     :: no_edf_r(1)
+  real(c_double), allocatable :: depth_c(:)
   logical(kind=iwp), allocatable  :: is_act_mo(:)
   real(c_double), allocatable     :: Z_c(:), xyz_c(:), p_exp_c(:), occ_c(:), mo_C_c(:), rdm1_c(:)
   real(c_double), allocatable     :: d1_act_c(:), p2_act_c(:)
   type(aim_cp_c), allocatable   :: cps_c(:)
   type(aim_atom_result_c), allocatable :: atoms_c(:), atoms_wfx_c(:)
-  real(c_double), allocatable            :: report_c(:,:), report_wfx_c(:,:)
-  real(kind=wp), allocatable             :: pop_n(:)
-  integer(c_int32_t)                     :: n_unconv_c, n_unconv_wfx_c, rc_basin_c
+  real(c_double), allocatable            :: report_c(:,:), report_wfx_c(:,:), gap_c(:,:), extra_c(:,:)
+  real(kind=wp), allocatable             :: pop_n(:), refused(:), nna_rho(:), flux_l(:)
+  logical(kind=iwp)                      :: valence_core
+  integer(c_int32_t)                     :: n_unconv_c, n_unconv_wfx_c, rc_basin_c, n_extra_c, bie_c
   character(kind=c_char), allocatable    :: cpath(:)
 
   character(len=256) :: env_buf, wfx_chk
-  character(len=16)  :: aname, cp_lbl
-  integer(kind=iwp)  :: i, j, k, u, v, n4, istat_rd, ithr, znum, slen
+  character(len=72)  :: head
+  character(len=16)  :: aname, cp_lbl, reach, value
+  integer(kind=iwp)  :: i, j, k, u, v, n4, istat_rd, ithr, znum, slen, n_refused
   real(kind=wp)      :: ellip, mu_perp, max_dN_wfx, max_dEBIE_wfx
   type(aim_cp_c)          :: cp_probe
   type(aim_atom_result_c) :: atom_probe
@@ -437,17 +473,36 @@ subroutine run_molcas_aim_in_memory( &
   end if
 
   ! 2. Zero-flux atomic basin & 3D punctured-Maxwell BIE integration (the rules are adaptive)
-  allocate(atoms_c(n_atoms), report_c(9, n_atoms))
+  allocate(atoms_c(n_atoms), report_c(9, n_atoms), atnum_c(n_atoms), repl_c(n_atoms), gap_c(4, n_atoms), &
+           extra_c(4, max(1_c_int32_t, n_cps_c)), toward_c(n_atoms), depth_c(n_atoms), apart_c(n_atoms))
+  atnum_c(:) = int(atnums(:), c_int32_t)
+  ! 2 where an ECP replaces core electrons: they are not put back, so the valence density needs no maximum
+  ! there, but a shell toward every other nucleus and zero-flux basin surfaces (aim_host_basins.c)
+  repl_c(:) = merge(2_c_int32_t, 0_c_int32_t, atnums(:) - nint(charges(:), kind(atnums)) >= 1)
+  valence_core = any(repl_c(:) == 2_c_int32_t)
+  ! the operator of the potential that replaces a core is not partitioned: no basin interaction energy
+  bie_c = merge(0_c_int32_t, 1_c_int32_t, valence_core)
+  gap_c(:, :) = -1.0_c_double
+  toward_c(:) = -1_c_int32_t
+  depth_c(:) = -1.0_c_double
+  apart_c(:) = 0_c_int32_t
   n_uniq_c = 0_c_int32_t
   summary_c(:) = 0.0_c_double
   rc_c = c_aim_host_integrate_basins( &
-    ctx_p, wfn_p, Z_c, xyz_c, 0_c_int32_t, 0_c_int32_t, 0_c_int32_t, 1_c_int32_t, sym_c, 1_c_int32_t, &
-    atoms_c, n_uniq_c, c_null_ptr, summary_c, report_c, n_unconv_c)
+    ctx_p, wfn_p, Z_c, xyz_c, 0_c_int32_t, 0_c_int32_t, 0_c_int32_t, bie_c, sym_c, 1_c_int32_t, &
+    atoms_c, n_uniq_c, c_null_ptr, summary_c, report_c, n_unconv_c, atnum_c, repl_c, 0_c_int32_t, no_edf_i, no_edf_i, &
+    no_edf_r, no_edf_r, n_cps_c, cps_c, gap_c, &
+    int(size(extra_c, 2), c_int32_t), extra_c, n_extra_c, toward_c, depth_c, apart_c, 0_c_int32_t)
 
   write(u6,*)
   write(u6,'(1X,A)') repeat('=', 108)
+  if (valence_core) then
+    head = ' OpenMolcas In-Memory AIM (libaim v'
+  else
+    head = ' OpenMolcas In-Memory AIM & 3D Punctured-Maxwell BIE (libaim v'
+  end if
   write(u6,'(1X,A,I0,A,I0,A,I0,A,A,A,A)') &
-    ' OpenMolcas In-Memory AIM & 3D Punctured-Maxwell BIE (libaim v', &
+    trim(head), &
     int(c_aim_version_major(), iwp), '.', int(c_aim_version_minor(), iwp), '.', &
     int(c_aim_version_patch(), iwp), ' | ', trim(module_tag), ' : ', trim(state_label)
   write(u6,'(1X,A)') repeat('=', 108)
@@ -489,7 +544,111 @@ subroutine run_molcas_aim_in_memory( &
     write(u6,'(1X,A)') ' (e.g. fractional occupations without an active 2-RDM). V_BIE and E_BIE are NaN.'
   end if
 
-  if ((rc_c == AIM_OK_C) .or. (rc_c == AIM_ERR_UNSUPPORTED_C)) then
+  do i=1,n_atoms
+    if (gap_c(1, i) > -2.5_c_double) cycle ! -3: a replaced core without a maximum
+    write(u6,'(1X,2A,I0,A,I0,A)') trim(aim_symbol(atnums(i))), ' (centre ', i, '): ', atnums(i) - nint(charges(i), kind(atnums)), &
+      ' core electrons are replaced by a pseudopotential; the valence density needs no maximum at this nucleus.'
+  end do
+  if (rc_c /= AIM_HOST_NO_SHELL_C) then
+    do i=1,n_atoms
+      if ((toward_c(i) < 0_c_int32_t) .or. (depth_c(i) < 0.0_c_double)) cycle
+      j = int(toward_c(i), iwp) + 1
+      write(value, '(F16.2)') real(depth_c(i), wp)
+      write(u6,'(1X,2A,I0,3A,I0,A)') trim(aim_symbol(atnums(i))), ' (centre ', i, &
+        '): shallowest shell depth '//trim(adjustl(value))//', toward ', trim(aim_symbol(atnums(j))), ' (centre ', j, &
+        ') (maximum over the minimum behind it).'
+    end do
+  end if
+
+  if (rc_c == AIM_HOST_NO_SHELL_C) then
+    call WarningMessage(1, 'AIM: no atomic basins for this wavefunction')
+    write(u6,'(1X,A)') repeat('-', 108)
+    write(u6,'(1X,A)') 'No atomic table: the valence density alone does not have the molecule''s basins;'// &
+      ' use an all-electron calculation.'
+    call mma_allocate(refused, n_atoms, Label='aim_noshell')
+    n_refused = 0
+    do i=1,n_atoms
+      if ((toward_c(i) < 0_c_int32_t) .or. (depth_c(i) >= 0.0_c_double)) cycle
+      n_refused = n_refused + 1
+      refused(n_refused) = real(i, wp)
+      j = int(toward_c(i), iwp) + 1
+      write(reach, '(F16.3)') min(2.2_wp, 0.48_wp*sqrt(sum((coords(1:3, j) - coords(1:3, i))**2)))
+      write(u6,'(1X,2A,I0,3A,I0,3A)') trim(aim_symbol(atnums(i))), ' (centre ', i, '): no density maximum on the line to ', &
+        trim(aim_symbol(atnums(j))), ' (centre ', j, ') within ', trim(adjustl(reach)), ' bohr.'
+    end do
+    call Add_Info('AIM_NO_SHELL', refused, int(n_refused, kind(1_iwp)), 4)
+    call mma_deallocate(refused)
+  else if (rc_c == AIM_HOST_NOT_ZERO_FLUX_C) then
+    call WarningMessage(1, 'AIM: no atomic basins for this wavefunction')
+    write(u6,'(1X,A)') repeat('-', 108)
+    write(u6,'(1X,A)') 'No atomic table: the basin surfaces are not zero-flux surfaces of the density:'// &
+      ' |L(Omega)| exceeds 1e-4 hartree.'
+    call mma_allocate(flux_l, n_atoms, Label='aim_flux')
+    n_refused = 0
+    do i=1,n_atoms
+      if (abs(atoms_c(i)%L) <= 1.0e-4_c_double) cycle
+      n_refused = n_refused + 1
+      flux_l(n_refused) = real(atoms_c(i)%L, wp)
+      write(value, '(ES16.2)') real(atoms_c(i)%L, wp)
+      write(u6,'(1X,2A,I0,3A)') trim(aim_symbol(atnums(i))), ' (centre ', i, '): L(Omega) = ', trim(adjustl(value)), ' hartree.'
+    end do
+    write(u6,'(1X,A)') 'A core is replaced by a pseudopotential,'// &
+      ' and the surfaces around it cannot be placed reliably.'
+    write(u6,'(1X,A)') 'Use an all-electron calculation (AIM-III).'
+    call Add_Info('AIM_FLUX_L', flux_l, int(n_refused, kind(1_iwp)), 4)
+    call mma_deallocate(flux_l)
+  else if ((rc_c == AIM_HOST_REFUSED_C) .or. (n_cps_c < 0_c_int32_t)) then
+    ! a row of a nucleus without a density maximum of its own would be an empty basin of charge +Z (K3), and the
+    ! electrons of a maximum at no nucleus would be spread over the atoms
+    call WarningMessage(1, 'AIM: no atomic basins for this wavefunction')
+    write(u6,'(1X,A)') repeat('-', 108)
+    write(u6,'(1X,A)') ' AIM WARNING: no atomic basins for this wavefunction.'
+    if (n_cps_c < 0_c_int32_t) then
+      write(u6,'(1X,A)') ' The critical-point search failed, so the maxima of the nuclei cannot be verified.'
+    else
+      call mma_allocate(refused, n_atoms, Label='aim_refused')
+      n_refused = 0
+      do i=1,n_atoms
+        if ((gap_c(1, i) > -1.5_c_double) .and. (gap_c(1, i) < 0.0_c_double)) cycle
+        n_refused = n_refused + 1
+        refused(n_refused) = real(i, wp)
+        znum = max(0_iwp, min(54_iwp, atnums(i)))
+        write(aname, '(A,I0)') trim(ELEM_SYM_BRIDGE(znum)), i
+        write(u6,'(1X,3A,3F12.6,A)') ' Atom ', trim(aname), ' at (', coords(1:3, i), ') bohr has no density maximum of its own.'
+        if (gap_c(1, i) >= 0.0_c_double) then
+          write(u6,'(1X,A,3F12.6,A)') '   The nearest maximum is at (', real(gap_c(2:4, i), wp), ') bohr,'
+          write(u6,'(1X,A,F10.6,A)') '   ', real(gap_c(1, i), wp), ' bohr away.'
+        else
+          write(u6,'(1X,A)') '   No density maximum is listed.'
+        end if
+      end do
+      if (n_refused > 0) then
+        call Add_Info('AIM_REFUSED', refused, int(n_refused, kind(1_iwp)), 4)
+        write(u6,'(1X,A)') ' Each all-electron nucleus needs a density maximum of its own within 0.3 bohr.'
+      end if
+      call mma_deallocate(refused)
+      if (n_extra_c > 0_c_int32_t) then
+        call mma_allocate(nna_rho, int(n_extra_c, iwp), Label='aim_nna_rho')
+        do i=1,int(n_extra_c, iwp)
+          write(u6,'(1X,A,3F12.6,A)') ' The density has a maximum at no nucleus, at (', real(extra_c(1:3, i), wp), ') bohr,'
+          write(u6,'(1X,A,ES14.6,A)') '   density ', real(extra_c(4, i), wp), ' e/bohr^3.'
+          nna_rho(i) = real(extra_c(4, i), wp)
+        end do
+        write(u6,'(1X,A)') ' The atom-by-atom integration would spread its electrons over the atoms on no topological ground.'
+        call Add_Info('AIM_NNA_RHO', nna_rho, int(n_extra_c, kind(1_iwp)), 4)
+        call mma_deallocate(nna_rho)
+      end if
+    end if
+    write(u6,'(1X,A)') ' No atomic table and no basin interaction energies are given.'
+    if (valence_core) then
+      continue ! `aim run` on an exported valence density has the same fault around the replaced core
+    else if (n_extra_c > 0_c_int32_t) then
+      write(u6,'(1X,A)') ' `aim run` of AIM 1.2.0 on an exported WFX file (WFXExport) gives each maximum a basin of its own'
+      write(u6,'(1X,A)') ' except for some very weak ones; AIM 1.3.0 will keep these maxima too.'
+    else
+      write(u6,'(1X,A)') ' `aim run` on an exported WFX file (WFXExport) reports the multinuclear basin.'
+    end if
+  else if ((rc_c == AIM_OK_C) .or. (rc_c == AIM_ERR_UNSUPPORTED_C)) then
     write(u6,'(1X,A)') repeat('-', 108)
     write(u6,'(1X,A)') &
       ' Atom     Z        N(Omega)        Q(Omega)        G(Omega)       L(Omega)      V_BIE(Omega)    E_BIE(Omega)     |mu_perp|'
@@ -498,18 +657,35 @@ subroutine run_molcas_aim_in_memory( &
       znum = max(0_iwp, min(54_iwp, atnums(i)))
       write(aname, '(A,I0)') trim(ELEM_SYM_BRIDGE(znum)), i
       mu_perp = sqrt(real(atoms_c(i)%dipole(1), wp)**2 + real(atoms_c(i)%dipole(2), wp)**2)
-      write(u6,'(1X,A6,1X,F5.1,2(2X,F14.8),1X,F14.8,1X,ES12.4,2(2X,F14.8),2X,ES11.4)') &
-        aname, real(atoms_c(i)%nuclear_charge, wp), &
-        real(atoms_c(i)%N, wp), real(atoms_c(i)%q, wp), &
-        real(atoms_c(i)%G, wp), real(atoms_c(i)%L, wp), &
-        real(atoms_c(i)%V_BIE, wp), real(atoms_c(i)%E_BIE, wp), mu_perp
+      if (valence_core) then
+        write(u6,'(1X,A6,1X,F5.1,2(2X,F14.8),1X,F14.8,1X,ES12.4,2(2X,A14),2X,ES11.4)') &
+          aname, real(atoms_c(i)%nuclear_charge, wp), &
+          real(atoms_c(i)%N, wp), real(atoms_c(i)%q, wp), &
+          real(atoms_c(i)%G, wp), real(atoms_c(i)%L, wp), &
+          'not computed', 'not computed', mu_perp
+      else
+        write(u6,'(1X,A6,1X,F5.1,2(2X,F14.8),1X,F14.8,1X,ES12.4,2(2X,F14.8),2X,ES11.4)') &
+          aname, real(atoms_c(i)%nuclear_charge, wp), &
+          real(atoms_c(i)%N, wp), real(atoms_c(i)%q, wp), &
+          real(atoms_c(i)%G, wp), real(atoms_c(i)%L, wp), &
+          real(atoms_c(i)%V_BIE, wp), real(atoms_c(i)%E_BIE, wp), mu_perp
+      end if
     end do
     write(u6,'(1X,A)') repeat('-', 108)
-    write(u6,'(1X,A,ES12.4,A,ES12.4,A,F18.10,A,ES12.4)') &
-      ' Raw Closure: sum(N)-N_e = ', real(summary_c(1), wp), &
-      ' | max|L| = ', real(summary_c(4), wp), &
-      ' | sum(E_BIE) = ', real(summary_c(3), wp), &
-      ' | sum(E_BIE)-E_ref = ', real(summary_c(3), wp) - ref_energy
+    if (valence_core) then
+      write(u6,'(1X,A,ES12.4,A,ES12.4)') &
+        ' Raw Closure: sum(N)-N_e = ', real(summary_c(1), wp), &
+        ' | max|L| = ', real(summary_c(4), wp)
+      write(u6,'(1X,A)') 'No basin interaction energies: at least one atom has a pseudopotential,'// &
+        ' whose one-electron operator is not partitioned.'
+      write(u6,'(1X,A)') 'Kinetic integrals and L(Omega) are those of the valence density.'
+    else
+      write(u6,'(1X,A,ES12.4,A,ES12.4,A,F18.10,A,ES12.4)') &
+        ' Raw Closure: sum(N)-N_e = ', real(summary_c(1), wp), &
+        ' | max|L| = ', real(summary_c(4), wp), &
+        ' | sum(E_BIE) = ', real(summary_c(3), wp), &
+        ' | sum(E_BIE)-E_ref = ', real(summary_c(3), wp) - ref_energy
+    end if
 
     ! atomic populations for the verification checkfile
     call mma_allocate(pop_n, n_atoms, Label='aim_popn')
@@ -532,13 +708,20 @@ subroutine run_molcas_aim_in_memory( &
       write(u6,'(1X,A,I0,A)') ' NOTE: ', int(nint(sum(report_c(8, 1:n_atoms))), iwp), &
         ' radial panels (or rays with over 16 segments) were accepted unconverged'
     end if
-    if (n_unconv_c > 0_c_int32_t) then
+    if ((n_unconv_c > 0_c_int32_t) .and. valence_core) then
+      call WarningMessage(1, 'AIM: atomic basin integration did not converge')
+      write(u6,'(1X,A,I0,A)') ' AIM WARNING: ', int(n_unconv_c, iwp), ' atomic basins did NOT converge.'
+      write(u6,'(1X,A)') 'The library could not verify the region around a replaced core;'// &
+        ' compare the sum of N with the number of electrons.'
+    else if (n_unconv_c > 0_c_int32_t) then
       call WarningMessage(1, 'AIM: atomic basin integration did not converge')
       write(u6,'(1X,A,I0,A)') ' AIM WARNING: ', int(n_unconv_c, iwp), &
         ' atomic basins did NOT converge; their values and the sums are outside tolerance'
     else
       write(u6,'(1X,A)') ' All atomic basins met the angular tolerances'
     end if
+    if (valence_core) call Add_Info('AIM_CONVERGED', [merge(1.0_wp, 0.0_wp, n_unconv_c == 0_c_int32_t)], 1, 4)
+    if (valence_core) call Add_Info('AIM_BIE_GIVEN', [0.0_wp], 1, 4) ! none with a replaced core
 
     ! Optional direct parity check against an exported AIM-WFX-3.0 file on disk
     wfx_chk = ''
@@ -560,8 +743,10 @@ subroutine run_molcas_aim_in_memory( &
         allocate(atoms_wfx_c(n_atoms), report_wfx_c(9, n_atoms))
         summary_wfx_c(:) = 0.0_c_double
         rc_c = c_aim_host_integrate_basins( &
-          ctx_p, wfn_wfx_p, Z_c, xyz_c, 0_c_int32_t, 0_c_int32_t, 0_c_int32_t, 1_c_int32_t, sym_c, 1_c_int32_t, &
-          atoms_wfx_c, n_uniq_c, c_null_ptr, summary_wfx_c, report_wfx_c, n_unconv_wfx_c)
+          ctx_p, wfn_wfx_p, Z_c, xyz_c, 0_c_int32_t, 0_c_int32_t, 0_c_int32_t, bie_c, sym_c, 1_c_int32_t, &
+          atoms_wfx_c, n_uniq_c, c_null_ptr, summary_wfx_c, report_wfx_c, n_unconv_wfx_c, atnum_c, repl_c, 0_c_int32_t, &
+          no_edf_i, no_edf_i, no_edf_r, no_edf_r, n_cps_c, cps_c, gap_c, &
+          int(size(extra_c, 2), c_int32_t), extra_c, n_extra_c, toward_c, depth_c, apart_c, 0_c_int32_t)
         if ((rc_c /= AIM_OK_C) .and. (rc_c /= AIM_ERR_UNSUPPORTED_C)) then
           write(u6,'(1X,A,I0)') ' AIM WARNING: basin integration of the WFX re-read failed, status ', int(rc_c, iwp)
         else
@@ -573,7 +758,10 @@ subroutine run_molcas_aim_in_memory( &
             max_dN_wfx = max(max_dN_wfx, abs(real(atoms_c(i)%N - atoms_wfx_c(i)%N, wp)))
             max_dEBIE_wfx = max(max_dEBIE_wfx, abs(real(atoms_c(i)%E_BIE - atoms_wfx_c(i)%E_BIE, wp)))
           end do
-          if ((rc_c == AIM_OK_C) .and. (rc_basin_c == AIM_OK_C)) then
+          if (valence_core) then
+            write(u6,'(1X,A,ES12.4,A,A)') &
+              ' In-Memory vs WFX-3.0 Parity: max|dN| = ', max_dN_wfx, ' | file = ', trim(wfx_chk)
+          else if ((rc_c == AIM_OK_C) .and. (rc_basin_c == AIM_OK_C)) then
             write(u6,'(1X,A,ES12.4,A,ES12.4,A,A)') &
               ' In-Memory vs WFX-3.0 Parity: max|dN| = ', max_dN_wfx, &
               ' | max|dE_BIE| = ', max_dEBIE_wfx, ' | file = ', trim(wfx_chk)
@@ -600,7 +788,7 @@ subroutine run_molcas_aim_in_memory( &
   end if
   write(u6,'(1X,A)') repeat('=', 108)
 
-  deallocate(cps_c, atoms_c, report_c)
+  deallocate(cps_c, atoms_c, report_c, atnum_c, repl_c, gap_c, extra_c, toward_c, depth_c, apart_c)
   call c_aim_wfn_destroy(wfn_p)
   if (c_associated(ctx_p)) call c_aim_ctx_destroy(ctx_p)
   deallocate(Z_c, xyz_c, p_ctr0_c, p_typ_c, p_lxyz_c, p_exp_c, occ_c, mo_C_c, rdm1_c)
