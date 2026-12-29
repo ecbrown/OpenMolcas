@@ -28,8 +28,12 @@ use rasscf_global, only: PotNuc
 use OneDat, only: sNoNuc, sNoOri
 use DKH_Info, only: DKroll, IRELAE, DKH_Info_Get
 use input_ras, only: CMD
+#ifdef _AIM_WFX_
+use aim_potential, only: aim_potential_write
+#endif
 #ifdef _AIM_DIRECT_
 use aim_molcas_bridge, only: run_molcas_aim_in_memory
+use aim_potential, only: AIM_POTENTIAL_ECP, AIM_POTENTIAL_FRAGMENT, aim_potential_atoms
 #endif
 #ifdef _HDF5_
 use mh5, only: mh5_close_dset, mh5_close_file, mh5_create_dset_int, mh5_create_dset_real, &
@@ -2195,6 +2199,8 @@ subroutine write_krgas_wfx_stream(lu, title_str, rel_ham_str, is_ku, nNuc, atnum
   write(lu,'(A)') '<Field Sign Convention>'
   write(lu,'(A)') ' FieldSignConvention: H_int = -mu.E + 1/2 B.(L + g_e S)'
   write(lu,'(A)') '</Field Sign Convention>'
+
+  call aim_potential_write(lu,nNuc,atnums,charges,coords)
 
   write(lu,'(A)') '<Extended MO Count>'
   write(lu,'(1X,I0)') mk
@@ -4660,6 +4666,9 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
     wfx_aim_blk: block
       logical(kind=iwp) :: has_act_2rdm, can_proj_sub
       integer(kind=iwp) :: ncore_p_wfx, na2_p, na2_sp, pq_i, rs_i
+#ifdef _AIM_DIRECT_
+      integer(kind=iwp) :: potential
+#endif
       real(kind=wp) :: eps_proj_wfx
       integer(kind=iwp), allocatable :: act_idx_wfx(:), prim_lxyz_wfx(:,:)
       real(kind=wp), allocatable :: P_core_wfx(:,:), P_act_wfx(:,:), H_sub_wfx(:,:), ev_sub_wfx(:)
@@ -4861,12 +4870,14 @@ subroutine Run_KR_SAGASSCF(LuIn, DSCF, DoCholesky, iReturn)
 
 #ifdef _AIM_DIRECT_
       if (do_aim) then
+        potential = aim_potential_atoms(nNuc,coords)
         call run_molcas_aim_in_memory( &
           'KR-SA-GASSCF', trim(st_label(1))//' (ZVEC_RELAXED)', root_ene_trial(1), &
           nNuc, atnums, charges, coords, &
           nPrim_wfx, prim_cnt(1:nPrim_wfx), prim_typ(1:nPrim_wfx), prim_lxyz_wfx, prim_exp(1:nPrim_wfx), &
           mk, C_prim_wfx, D_rlx_wfx(:,:,1), &
-          has_act_2rdm, nact_p, act_idx_wfx, p2_act_flat, trim(ext_wfx_path))
+          has_act_2rdm, nact_p, act_idx_wfx, p2_act_flat, potential == AIM_POTENTIAL_ECP, &
+          potential == AIM_POTENTIAL_FRAGMENT, trim(ext_wfx_path))
       end if
 #else
       if (do_aim) then

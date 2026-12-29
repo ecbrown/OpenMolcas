@@ -280,7 +280,7 @@ subroutine run_molcas_aim_in_memory( &
     n_prims, prim_cnt_1based, prim_typ, prim_lxyz, prim_exp, &
     n_mo, C_prim, rdm1_mo, &
     has_2rdm, n_act, act_idx_1based, p2_act_chem_c, &
-    wfx_verify_path)
+    ecp_in_operator, fragment_in_operator, wfx_verify_path)
   character(len=*), intent(in)  :: module_tag, state_label
   real(kind=wp), intent(in)     :: ref_energy
   integer(kind=iwp), intent(in) :: n_atoms, atnums(n_atoms), n_prims, n_mo, n_act
@@ -290,6 +290,8 @@ subroutine run_molcas_aim_in_memory( &
   real(kind=wp), intent(in)     :: C_prim(n_prims, n_mo), rdm1_mo(n_mo, n_mo)
   logical(kind=iwp), intent(in) :: has_2rdm
   real(kind=wp), intent(in)     :: p2_act_chem_c(*)
+  ! a potential in the one-electron operator beside the nuclear attraction (module aim_potential)
+  logical(kind=iwp), intent(in) :: ecp_in_operator, fragment_in_operator
   character(len=*), intent(in), optional :: wfx_verify_path
 
   integer(c_int32_t) :: nat_c, npr_c, nmo_c, sym_c, nthr_c
@@ -310,7 +312,7 @@ subroutine run_molcas_aim_in_memory( &
   type(aim_atom_result_c), allocatable :: atoms_c(:), atoms_wfx_c(:)
   real(c_double), allocatable            :: report_c(:,:), report_wfx_c(:,:), gap_c(:,:), extra_c(:,:)
   real(kind=wp), allocatable             :: pop_n(:), refused(:), nna_rho(:), flux_l(:)
-  logical(kind=iwp)                      :: valence_core
+  logical(kind=iwp)                      :: valence_core, no_bie
   integer(c_int32_t)                     :: n_unconv_c, n_unconv_wfx_c, rc_basin_c, n_extra_c, bie_c
   character(kind=c_char), allocatable    :: cpath(:)
 
@@ -480,8 +482,10 @@ subroutine run_molcas_aim_in_memory( &
   ! there, but a shell toward every other nucleus and zero-flux basin surfaces (aim_host_basins.c)
   repl_c(:) = merge(2_c_int32_t, 0_c_int32_t, atnums(:) - nint(charges(:), kind(atnums)) >= 1)
   valence_core = any(repl_c(:) == 2_c_int32_t)
-  ! the operator of the potential that replaces a core is not partitioned: no basin interaction energy
-  bie_c = merge(0_c_int32_t, 1_c_int32_t, valence_core)
+  ! a potential in the one-electron operator, whether it replaces core electrons or not, is not partitioned:
+  ! no basin interaction energy
+  no_bie = ecp_in_operator .or. fragment_in_operator .or. valence_core
+  bie_c = merge(0_c_int32_t, 1_c_int32_t, no_bie)
   gap_c(:, :) = -1.0_c_double
   toward_c(:) = -1_c_int32_t
   depth_c(:) = -1.0_c_double
@@ -496,7 +500,7 @@ subroutine run_molcas_aim_in_memory( &
 
   write(u6,*)
   write(u6,'(1X,A)') repeat('=', 108)
-  if (valence_core) then
+  if (no_bie) then
     head = ' OpenMolcas In-Memory AIM (libaim v'
   else
     head = ' OpenMolcas In-Memory AIM & 3D Punctured-Maxwell BIE (libaim v'
@@ -657,7 +661,7 @@ subroutine run_molcas_aim_in_memory( &
       znum = max(0_iwp, min(54_iwp, atnums(i)))
       write(aname, '(A,I0)') trim(ELEM_SYM_BRIDGE(znum)), i
       mu_perp = sqrt(real(atoms_c(i)%dipole(1), wp)**2 + real(atoms_c(i)%dipole(2), wp)**2)
-      if (valence_core) then
+      if (no_bie) then
         write(u6,'(1X,A6,1X,F5.1,2(2X,F14.8),1X,F14.8,1X,ES12.4,2(2X,A14),2X,ES11.4)') &
           aname, real(atoms_c(i)%nuclear_charge, wp), &
           real(atoms_c(i)%N, wp), real(atoms_c(i)%q, wp), &
@@ -672,13 +676,18 @@ subroutine run_molcas_aim_in_memory( &
       end if
     end do
     write(u6,'(1X,A)') repeat('-', 108)
-    if (valence_core) then
+    if (no_bie) then
       write(u6,'(1X,A,ES12.4,A,ES12.4)') &
         ' Raw Closure: sum(N)-N_e = ', real(summary_c(1), wp), &
         ' | max|L| = ', real(summary_c(4), wp)
-      write(u6,'(1X,A)') 'No basin interaction energies: at least one atom has a pseudopotential,'// &
-        ' whose one-electron operator is not partitioned.'
-      write(u6,'(1X,A)') 'Kinetic integrals and L(Omega) are those of the valence density.'
+      if (fragment_in_operator .and. (.not. (ecp_in_operator .or. valence_core))) then
+        write(u6,'(1X,A)') 'No basin interaction energies: the one-electron operator of the embedding fragments'// &
+          ' is not partitioned.'
+      else
+        write(u6,'(1X,A)') 'No basin interaction energies: at least one atom has a pseudopotential,'// &
+          ' whose one-electron operator is not partitioned.'
+        write(u6,'(1X,A)') 'Kinetic integrals and L(Omega) are those of the valence density.'
+      end if
     else
       write(u6,'(1X,A,ES12.4,A,ES12.4,A,F18.10,A,ES12.4)') &
         ' Raw Closure: sum(N)-N_e = ', real(summary_c(1), wp), &
@@ -721,7 +730,7 @@ subroutine run_molcas_aim_in_memory( &
       write(u6,'(1X,A)') ' All atomic basins met the angular tolerances'
     end if
     if (valence_core) call Add_Info('AIM_CONVERGED', [merge(1.0_wp, 0.0_wp, n_unconv_c == 0_c_int32_t)], 1, 4)
-    if (valence_core) call Add_Info('AIM_BIE_GIVEN', [0.0_wp], 1, 4) ! none with a replaced core
+    if (no_bie) call Add_Info('AIM_BIE_GIVEN', [0.0_wp], 1, 4) ! none with a potential in the operator
 
     ! Optional direct parity check against an exported AIM-WFX-3.0 file on disk
     wfx_chk = ''
@@ -758,7 +767,7 @@ subroutine run_molcas_aim_in_memory( &
             max_dN_wfx = max(max_dN_wfx, abs(real(atoms_c(i)%N - atoms_wfx_c(i)%N, wp)))
             max_dEBIE_wfx = max(max_dEBIE_wfx, abs(real(atoms_c(i)%E_BIE - atoms_wfx_c(i)%E_BIE, wp)))
           end do
-          if (valence_core) then
+          if (no_bie) then
             write(u6,'(1X,A,ES12.4,A,A)') &
               ' In-Memory vs WFX-3.0 Parity: max|dN| = ', max_dN_wfx, ' | file = ', trim(wfx_chk)
           else if ((rc_c == AIM_OK_C) .and. (rc_basin_c == AIM_OK_C)) then

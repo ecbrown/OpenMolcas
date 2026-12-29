@@ -30,8 +30,10 @@ use Cntrl, only: EMIN, ICOMP, IDCMO, IFAIM, IFSO, IFWFX, IRREP, ISTAT, iTOC15, J
                  MLTPLT, NJOB, NPROP, NSTATE, PNAME, PTYPE
 use OneDat, only: sNoNuc, sNoOri
 use wigner_util, only: dclebs
+use aim_potential, only: aim_potential_write
 #ifdef _AIM_DIRECT_
 use aim_molcas_bridge, only: run_molcas_aim_in_memory
+use aim_potential, only: AIM_POTENTIAL_ECP, AIM_POTENTIAL_FRAGMENT, aim_potential_atoms
 #endif
 #ifdef _HDF5_
 use mh5, only: mh5_close_file, mh5_fetch_dset, mh5_is_hdf5, mh5_open_file_r
@@ -700,6 +702,8 @@ subroutine write_wfx_stream(lu, nNuc, atnums, charges, coords, nPrim_wfx, prim_c
   write(lu,'(A)') ' FieldSignConvention: H_int = -mu.E'
   write(lu,'(A)') '</Field Sign Convention>'
 
+  call aim_potential_write(lu,nNuc,atnums,charges,coords)
+
   write(lu,'(A)') '<Extended MO Count>'
   write(lu,'(1X,I0)') nbast
   write(lu,'(A)') '</Extended MO Count>'
@@ -886,6 +890,7 @@ subroutine Export_RASSI_WFX(PROP, ENERGY, EigVec, OVLP, NSS, USOR, USOI, SOENE)
 #ifdef _AIM_DIRECT_
   character(len=32) :: aim_st_lbl
   integer(kind=iwp), allocatable :: prim_lxyz(:,:)
+  integer(kind=iwp) :: potential
 #endif
   character(len=8) :: Label
 
@@ -1528,6 +1533,7 @@ subroutine Export_RASSI_WFX(PROP, ENERGY, EigVec, OVLP, NSS, USOR, USOI, SOENE)
 
 #ifdef _AIM_DIRECT_
   if (IFAIM) then
+    potential = aim_potential_atoms(nNuc,coords)
     call mma_allocate(prim_lxyz, 3_iwp, nPrim_wfx, Label='wfx_plx')
     do k=1,nPrim_wfx
       prim_lxyz(1, k) = WFX_LXYZ(1, prim_typ(k))
@@ -1540,14 +1546,16 @@ subroutine Export_RASSI_WFX(PROP, ENERGY, EigVec, OVLP, NSS, USOR, USOI, SOENE)
         'RASSI', aim_st_lbl, E_tot(1), nNuc, atnums, charges, coords, &
         nPrim_wfx, prim_cnt(1:nPrim_wfx), prim_typ(1:nPrim_wfx), prim_lxyz, prim_exp(1:nPrim_wfx), &
         nbast, C_prim, D_rlx_mo(:,:,1), &
-        has_act_2rdm, nAct_2rdm, act_idx_2rdm, p2_act_flat, trim(ext_wfx_path))
+        has_act_2rdm, nAct_2rdm, act_idx_2rdm, p2_act_flat, potential == AIM_POTENTIAL_ECP, &
+        potential == AIM_POTENTIAL_FRAGMENT, trim(ext_wfx_path))
     else
       aim_st_lbl = trim(st_label(1))//' (CI_UNRELAXED)'
       call run_molcas_aim_in_memory( &
         'RASSI', aim_st_lbl, E_tot(1), nNuc, atnums, charges, coords, &
         nPrim_wfx, prim_cnt(1:nPrim_wfx), prim_typ(1:nPrim_wfx), prim_lxyz, prim_exp(1:nPrim_wfx), &
         nbast, C_prim, D_ci_mo(:,:,1), &
-        has_act_2rdm, nAct_2rdm, act_idx_2rdm, p2_act_flat, trim(ext_wfx_path))
+        has_act_2rdm, nAct_2rdm, act_idx_2rdm, p2_act_flat, potential == AIM_POTENTIAL_ECP, &
+        potential == AIM_POTENTIAL_FRAGMENT, trim(ext_wfx_path))
     end if
     call mma_deallocate(prim_lxyz)
   end if

@@ -444,6 +444,12 @@ def write_aimh5_from_wfx(
         g_geom.create_dataset("nuclear_charges", data=nuc_charges)
         g_geom.create_dataset("coordinates_bohr", data=nuc_coords)
         _put_h5_str_array(g_geom, "nuclear_names", nuc_names, min_len=8)
+        if "AIM Potential Family" in block_map:
+            # lines "index kind family potential Z charge", as /geometry/potential_family "kind family potential"
+            rows = [" ".join(ln.split()[1:4]) for ln in block_map["AIM Potential Family"].splitlines()
+                    if len(ln.split()) >= 4]
+            if len(rows) == n_nuc:
+                _put_h5_str_array(g_geom, "potential_family", rows, min_len=96)
         _put_h5_str_scalar(g_geom, "nuclear_charge_model", nuc_model)
 
         # 2. /system
@@ -978,6 +984,17 @@ def export_aimh5_to_wfx(
             w(f" {pga_v}")
             w("</PGA Extended WFX Version>")
         _emit_lxyz("Primitive Exponents Lx Ly Lz", lx_l, ly_l, lz_l)
+
+        # the declarations of a potential in the operator travel with the state: no reader may compute an energy
+        if "pair_density_unavailable" in sys_g and int(sys_g["pair_density_unavailable"][()]) != 0:
+            w("<AIM Pair Density Unavailable>")
+            w(" 1")
+            w("</AIM Pair Density Unavailable>")
+        if "potential_family" in geom:
+            w("<AIM Potential Family>")
+            for i, row in enumerate(_decode_h5_str_array(geom["potential_family"][:])):
+                w(f" {i + 1} {row} {atnum[i]:.4f} {z_chg[i]:.4f}")
+            w("</AIM Potential Family>")
 
         if "field_sign_convention" in resp:
             w("<Field Sign Convention>")

@@ -52,6 +52,34 @@ def _elem_sym(z: int) -> str:
     return ELEM_SYM[z] if 0 <= z < len(ELEM_SYM) else f"E{z}"
 
 
+def _declare_potential(h5_path: str, wfx_path: str) -> None:
+    """Where the HDF5 file records a potential in the one-electron operator beside the nuclear attraction (an ECP,
+    pseudopotential or model potential, with or without core electrons, or an embedding fragment), declare the pair
+    density unavailable in the WFX file and name the potential in <AIM Potential Family>, so that no reader computes a
+    basin interaction energy."""
+    with h5py.File(h5_path, "r") as fi:
+        if "AIM_POTENTIAL" not in fi.attrs:
+            return
+        potential = int(fi.attrs["AIM_POTENTIAL"])
+        desym = "DESYM_" if int(fi.attrs["NSYM"]) > 1 else ""
+        atoms = list(zip(fi[desym + "CENTER_ATNUMS"][:], fi[desym + "CENTER_CHARGES"][:],
+                         fi[desym + "CENTER_AIM_ECP"][:]))
+    with open(wfx_path, encoding="utf-8") as fr:
+        text = fr.read()
+    block = []
+    if "<AIM Pair Density Unavailable>" not in text:
+        block += ["<AIM Pair Density Unavailable>", " 1", "</AIM Pair Density Unavailable>"]
+    if potential == 1:
+        block.append("<AIM Potential Family>")
+        for i, (z, charge, ecp) in enumerate(atoms, 1):
+            family = "SGP-ECP ECP" if ecp else ("GHOST none" if charge == 0 else "ALL ALLELECTRON")
+            block.append(f" {i} {_elem_sym(int(z))} {family} {float(z):.4f} {float(charge):.4f}")
+        block.append("</AIM Potential Family>")
+    head, end, tail = text.rpartition("<End of WFX File>")
+    with open(wfx_path, "w", encoding="utf-8") as fw:
+        fw.write(head + "".join(line + "\n" for line in block) + end + tail)
+
+
 def dblfac(n: int) -> float:
     if n <= 1:
         return 1.0
@@ -445,6 +473,7 @@ def export_scf_h5_to_wfx(scf_h5, out_wfx):
         if model.startswith("DFT") or ("-" in model and not model.startswith("SCF")):
             out.write("<AIM Pair Density Unavailable>\n 1\n</AIM Pair Density Unavailable>\n")
         out.write("<End of WFX File>\n")
+    _declare_potential(scf_h5, out_wfx)
     return {
         "path": os.fspath(out_wfx), "model": model, "electrons": nelec,
         "occupied_orbitals": nocc, "primitives": len(prims), "energy_hartree": energy,
@@ -645,6 +674,7 @@ def export_rasscf_h5_to_wfx(rasscf_h5: str, out_wfx: str) -> Dict:
     os.makedirs(os.path.dirname(os.path.abspath(out_wfx)), exist_ok=True)
     with open(out_wfx, "w", encoding="utf-8") as fw:
         fw.write("\n".join(out_lines) + "\n")
+    _declare_potential(rasscf_h5, out_wfx)
 
     return {
         "wfx_file": os.path.abspath(out_wfx),
@@ -1041,6 +1071,7 @@ def export_h5_to_wfx(
     os.makedirs(os.path.dirname(os.path.abspath(out_wfx)), exist_ok=True)
     with open(out_wfx, "w", encoding="utf-8") as fw:
         fw.write("\n".join(out_lines) + "\n")
+    _declare_potential(rassi_h5, out_wfx)
 
     return {
         "wfx_file": os.path.abspath(out_wfx),
@@ -1482,6 +1513,7 @@ def export_krgas_h5_to_wfx(
     os.makedirs(os.path.dirname(os.path.abspath(out_wfx)), exist_ok=True)
     with open(out_wfx, "w", encoding="utf-8") as fw:
         fw.write("\n".join(out_lines) + "\n")
+    _declare_potential(krgas_h5, out_wfx)
 
     return {
         "wfx_file": os.path.abspath(out_wfx),

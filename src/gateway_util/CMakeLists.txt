@@ -11,6 +11,7 @@
 
 set (sources
      agin.F90
+     aim_potential.F90
      amatrix.F90
      amfi_info.F90
      basis2run.F90
@@ -90,6 +91,7 @@ set (sources
 
 # Source files defining modules that should be available to other *_util directories
 set (modfile_list
+     aim_potential.F90
      basis_info.F90
      center_info.F90
      external_centers.F90

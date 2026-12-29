@@ -25,16 +25,21 @@ subroutine run2h5_molinfo(fileid)
 !   BASIS_FUNCTION_IDS, DESYM_CENTER_LABELS, DESYM_CENTER_CHARGES,
 !   DESYM_CENTER_COORDINATES, DESYM_BASIS_FUNCTION_IDS,
 !   DESYM_MATRIX, PRIMITIVE_IDS, PRIMITIVES
+! Written only where the one-electron operator holds a potential beside the
+! nuclear attraction, for the converters of Tools/wfx_export: the attribute
+! AIM_POTENTIAL and the datasets CENTER_AIM_ECP and DESYM_CENTER_AIM_ECP
 
 use Index_Functions, only: nTri_Elem
 use mh5, only: mh5_close_dset, mh5_create_dset_int, mh5_create_dset_real, mh5_create_dset_str, mh5_init_attr, mh5_put_dset
 use Molcas, only: LenIn
 use stdalloc, only: mma_allocate, mma_deallocate
+use aim_potential, only: AIM_POTENTIAL_NONE, aim_potential_atoms
 use Definitions, only: wp, iwp
 
 implicit none
 integer(kind=iwp), intent(in) :: fileid
-integer(kind=iwp) :: dsetid, i, isym, j, mcentr, natoms, nb, nbas(8), nbast, nbast1, nbast2, nEF, nPrim, nsym
+integer(kind=iwp) :: dsetid, i, isym, j, mcentr, natoms, nb, nbas(8), nbast, nbast1, nbast2, nEF, nPrim, nsym, potential
+logical(kind=iwp), allocatable :: atom_ecp(:)
 real(kind=wp) :: efield(3), efg(6), potnuc
 logical(kind=iwp) :: found_ef
 character :: lIrrep(24)
@@ -229,6 +234,31 @@ call Qpg_dArray('FFPT_EFG',found_ef,nEF)
 if (found_ef .and. (nEF == 6)) then
   call Get_dArray('FFPT_EFG',efg,6)
   call mh5_init_attr(fileid,'EXT_EFG',1,[6],efg)
+end if
+
+! what the one-electron operator holds beside the nuclear attraction, per unique and per desymmetrized center
+call mma_allocate(coord,3,nAtoms)
+call mma_allocate(atom_ecp,nAtoms)
+call Get_dArray('Un_cen Coordinates',coord,3*nAtoms)
+potential = aim_potential_atoms(nAtoms,coord,atom_ecp)
+if (potential /= AIM_POTENTIAL_NONE) then
+  call mh5_init_attr(fileid,'AIM_POTENTIAL',potential)
+  dsetid = mh5_create_dset_int(fileid,'CENTER_AIM_ECP',1,[nAtoms])
+  call mh5_put_dset(dsetid,merge(1_iwp,0_iwp,atom_ecp))
+  call mh5_close_dset(dsetid)
+end if
+call mma_deallocate(atom_ecp)
+call mma_deallocate(coord)
+if ((potential /= AIM_POTENTIAL_NONE) .and. (nSym > 1)) then
+  call mma_allocate(coord,3,mCentr)
+  call mma_allocate(atom_ecp,mCentr)
+  call Get_dArray('LP_Coor',coord,3*mCentr)
+  potential = aim_potential_atoms(mCentr,coord,atom_ecp)
+  dsetid = mh5_create_dset_int(fileid,'DESYM_CENTER_AIM_ECP',1,[mCentr])
+  call mh5_put_dset(dsetid,merge(1_iwp,0_iwp,atom_ecp))
+  call mh5_close_dset(dsetid)
+  call mma_deallocate(atom_ecp)
+  call mma_deallocate(coord)
 end if
 
 end subroutine run2h5_molinfo
